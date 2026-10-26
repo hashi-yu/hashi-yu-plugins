@@ -145,16 +145,21 @@ def cursor_command(seat, scratch):
     return args, {"CURSOR_CONFIG_DIR": str(config_dir)}
 
 
+# The result event's text joins every assistant message with no separator, preamble
+# included, so the final answer is the last assistant message.
 def read_cursor_events(stdout, seat):
-    result = None
+    result, last_text = None, ""
     for event in logged_events(stdout, seat):
-        if event.get("type") == "result":
+        if event.get("type") == "assistant":
+            content = (event.get("message") or {}).get("content") or []
+            last_text = "".join(c.get("text", "") for c in content if c.get("type") == "text") or last_text
+        elif event.get("type") == "result":
             result = event
     if result is None:
         return "", ["ended without a result event"]
     if result.get("is_error"):
         return "", [f"result event reported an error: {result.get('result', '')}"]
-    return result.get("result", ""), []
+    return last_text or result.get("result", ""), []
 
 
 RUNNERS = {

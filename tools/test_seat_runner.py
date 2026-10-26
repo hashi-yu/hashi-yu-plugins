@@ -74,8 +74,11 @@ def cursor_result(text, is_error=False):
 CURSOR_INIT = cursor_event("system", subtype="init", model="Grok 4.7")
 CURSOR_DENIED = cursor_event("tool_call", subtype="completed", call_id="t1", tool_call={"shellToolCall": {
     "args": {"command": "echo x > probe.txt"}, "result": {"permissionDenied": {}}}})
-CURSOR_ASSISTANT = cursor_event("assistant", message={"role": "assistant",
-                                                      "content": [{"type": "text", "text": "draft"}]})
+def cursor_assistant(text):
+    return cursor_event("assistant", message={"role": "assistant", "content": [{"type": "text", "text": text}]})
+
+
+CURSOR_ASSISTANT = cursor_assistant("draft")
 
 
 class SeatRunner(unittest.TestCase):
@@ -224,8 +227,10 @@ class SeatRunner(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
 
     def test_cursor_write_seat_runs_cursor_agent_in_the_workspace_with_an_empty_deny_list(self):
-        result = self.run_seat("write", "cursor:grok-4.7-high", effort="xhigh",
-                               stdout=CURSOR_INIT + CURSOR_ASSISTANT + cursor_result("final answer\n"))
+        # Shaped like a live run: the result event joins the preamble and the answer.
+        stdout = (CURSOR_INIT + cursor_assistant("I'll create it, then confirm.")
+                  + cursor_assistant("final answer\n") + cursor_result("I'll create it, then confirm.final answer\n"))
+        result = self.run_seat("write", "cursor:grok-4.7-high", effort="xhigh", stdout=stdout)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "final answer\n")
         call = self.recorded()
