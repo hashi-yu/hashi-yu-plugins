@@ -1,23 +1,28 @@
 import base64
+import contextlib
+import io
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from tools import upstream_check as uc
 
 BASE = "a" * 40
 HEAD = "b" * 40
 
-CONFIG = uc.parse_config(
-    {
-        "repo": "owner/upstream",
-        "branch": "main",
-        "reviewed": BASE,
-        "dependencies": ["plugins/pstack/skills/arena/", "plugins/pstack/models.json"],
-        "overlap_keywords": ["opencode", "External Model"],
-        "roles": ["arena runners", "interrogate reviewers"],
-        "roles_file": "plugins/pstack/models.json",
-    }
-)
+RAW_CONFIG = {
+    "repo": "owner/upstream",
+    "branch": "main",
+    "reviewed": BASE,
+    "dependencies": ["plugins/pstack/skills/arena/", "plugins/pstack/models.json"],
+    "overlap_keywords": ["opencode", "External Model"],
+    "roles": ["arena runners", "interrogate reviewers"],
+    "roles_file": "plugins/pstack/models.json",
+}
+CONFIG = uc.parse_config(RAW_CONFIG)
 
 
 def roles_contents(*names):
@@ -36,12 +41,12 @@ def commit(sha, message):
     }
 
 
-def compare_payload(files, commits=None, total_commits=None, status="ahead"):
+def compare_payload(files, commits=None, total_commits=None, status="ahead", base=BASE):
     commits = [commit(HEAD, "Change things\n\nBody")] if commits is None else commits
     return {
         "status": status,
         "total_commits": len(commits) if total_commits is None else total_commits,
-        "base_commit": {"sha": BASE},
+        "base_commit": {"sha": base},
         "commits": commits,
         "files": files,
     }
@@ -210,6 +215,68 @@ class UpstreamCheckTest(unittest.TestCase):
             uc.parse_config({**good, "reviewed": "abc1234"})
         with self.assertRaises(uc.UpstreamCheckError):
             uc.parse_config({**good, "roles": []})
+
+
+def fake_upstream(files):
+    """Stand in for gh api: upstream main is at HEAD, and BASE...HEAD changes files."""
+
+    def gh_api(endpoint):
+        if endpoint == "repos/owner/upstream/commits/main":
+            return {"sha": HEAD}
+        if endpoint == f"repos/owner/upstream/compare/{BASE}...{HEAD}":
+            return compare_payload(files)
+        if endpoint == f"repos/owner/upstream/compare/{HEAD}...{HEAD}":
+            return compare_payload([], commits=[], status="identical", base=HEAD)
+        if endpoint == f"repos/owner/upstream/contents/plugins/pstack/models.json?ref={HEAD}":
+            return roles_contents("arena runners", "interrogate reviewers")
+        raise AssertionError(f"unexpected endpoint {endpoint}")
+
+    return gh_api
+
+
+QUIET_FILES = [file_change("plugins/pstack/skills/arena/SKILL.md", "@@ -1 +1 @@\n-old\n+new")]
+SIGNAL_FILES = [file_change("docs/seats.md", "@@ -0,0 +1 @@\n+an external model seat")]
+
+
+class AdvanceReviewedTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name) / "upstream-watch.json"
+        self.original = json.dumps(RAW_CONFIG, indent=2) + "\n"
+        self.config.write_text(self.original, encoding="utf-8")
+
+    def run_main(self, files, *flags):
+        with mock.patch.object(uc, "gh_api", fake_upstream(files)), contextlib.redirect_stdout(
+            io.StringIO()
+        ), contextlib.redirect_stderr(io.StringIO()):
+            return uc.main(["--config", str(self.config), *flags])
+
+    def test_advance_if_quiet_writes_head_only_on_a_quiet_result(self):
+        self.assertEqual(self.run_main(SIGNAL_FILES, "--advance-if-quiet"), uc.Result.SIGNAL)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), self.original)
+
+        self.assertEqual(self.run_main(QUIET_FILES, "--advance-if-quiet"), uc.Result.QUIET)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), self.original.replace(BASE, HEAD))
+
+    def test_no_flag_never_writes(self):
+        self.assertEqual(self.run_main(QUIET_FILES), uc.Result.QUIET)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), self.original)
+
+    def test_mark_reviewed_writes_head_on_a_signal_and_a_rerun_writes_nothing(self):
+        self.assertEqual(self.run_main(SIGNAL_FILES, "--mark-reviewed"), uc.Result.SIGNAL)
+        marked = self.config.read_text(encoding="utf-8")
+        self.assertEqual(marked, self.original.replace(BASE, HEAD))
+        mtime = os.stat(self.config).st_mtime_ns
+
+        self.assertEqual(self.run_main(SIGNAL_FILES, "--mark-reviewed"), uc.Result.UP_TO_DATE)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), marked)
+        self.assertEqual(os.stat(self.config).st_mtime_ns, mtime)
+        self.assertEqual(sorted(p.name for p in self.config.parent.iterdir()), ["upstream-watch.json"])
+
+    def test_the_two_flags_cannot_be_combined(self):
+        with self.assertRaises(SystemExit):
+            self.run_main(QUIET_FILES, "--advance-if-quiet", "--mark-reviewed")
 
 
 if __name__ == "__main__":

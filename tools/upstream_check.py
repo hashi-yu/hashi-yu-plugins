@@ -8,6 +8,7 @@ three), 2 on any error (message on stderr).
 import argparse
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -368,7 +369,16 @@ def render_markdown(report: Report) -> str:
         out.append("新しいコミットはありません。")
 
     if result is Result.QUIET:
-        return "\n".join(out + ["", "## 次にやること", "", "対応は要りません。", ""])
+        return "\n".join(
+            out
+            + [
+                "",
+                "## 次にやること",
+                "",
+                "対応は要りません。upstream-watch ワークフローは、この結果のとき `reviewed` を自動で先頭に進めます。",
+                "",
+            ]
+        )
 
     out += [
         "",
@@ -378,7 +388,11 @@ def render_markdown(report: Report) -> str:
         "   - 上流を採用する。上流の機能で足りるなら、このアドオンの該当部分を削除します。",
         "   - アドオンを直す。依存ファイルの変更でルールが合わなくなったら、`external-seats.md` などを直します。",
         "   - 無視する。このアドオンに関係のない変更です。",
-        f"2. `upstream-watch.json` の `reviewed` を `{report.head}` に変えて push します。",
+        "2. 決めたら、リポジトリのルートで `python3 tools/upstream_check.py --mark-reviewed` を実行します。"
+        "`upstream-watch.json` の `reviewed` が上流の先頭に変わります。",
+        f"3. 実行時に表示される範囲の終わりが `{head7}` でなければ、その後に上流が進んでいます。"
+        "増えたコミットも確認してください。",
+        "4. `upstream-watch.json` をコミットして push します。",
         "",
     ]
     return "\n".join(out)
@@ -394,6 +408,17 @@ def md_code(text: str) -> str:
 
 def shorten(line: str) -> str:
     return line if len(line) <= MAX_LINE_CHARS else line[: MAX_LINE_CHARS - 1] + "…"
+
+
+def write_reviewed(path: Path, raw: dict, head: str) -> bool:
+    """Set reviewed to head, keeping the file's 2-space format. Returns whether it wrote."""
+    if raw["reviewed"] == head:
+        return False
+    text = json.dumps({**raw, "reviewed": head}, indent=2, ensure_ascii=False) + "\n"
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return True
 
 
 def gh_api(endpoint: str) -> dict:
@@ -416,6 +441,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--since", help="base commit SHA (default: reviewed in upstream-watch.json)")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    advance = parser.add_mutually_exclusive_group()
+    advance.add_argument(
+        "--advance-if-quiet",
+        dest="advance_on",
+        action="store_const",
+        const=frozenset({Result.QUIET}),
+        default=frozenset(),
+        help="set reviewed to head when the new commits need no review",
+    )
+    advance.add_argument(
+        "--mark-reviewed",
+        dest="advance_on",
+        action="store_const",
+        const=frozenset({Result.QUIET, Result.SIGNAL}),
+        help="set reviewed to head whenever there are new commits",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -445,7 +486,15 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
 
     print(render_markdown(report))
-    return classify(report)
+    result = classify(report)
+    if result in args.advance_on:
+        try:
+            if write_reviewed(args.config, raw, report.head):
+                print(f"upstream_check: set reviewed to {report.head} in {args.config}", file=sys.stderr)
+        except OSError as error:
+            print(f"upstream_check: cannot write {args.config}: {error}", file=sys.stderr)
+            return EXIT_ERROR
+    return result
 
 
 if __name__ == "__main__":
