@@ -1,0 +1,16 @@
+{
+  "name": "hashi-yu-plugins",
+  "owner": {
+    "name": "hashi-yu",
+    "url": "https://github.com/hashi-yu"
+  },
+  "description": "hashi-yu's Claude Code plugins.",
+  "plugins": [
+    {
+      "name": "pstack-external-seats",
+      "source": "./plugins/pstack-external-seats",
+      "description": "Adds DeepSeek, Grok, and Kimi seats, run on Pi through OpenCode Go, to pstack's arena, architect, and interrogate panels.",
+      "version": "0.1.0"
+    }
+  ]
+}

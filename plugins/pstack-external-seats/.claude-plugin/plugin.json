@@ -1,0 +1,12 @@
+{
+  "name": "pstack-external-seats",
+  "version": "0.1.0",
+  "description": "Adds DeepSeek, Grok, and Kimi seats, run on Pi through OpenCode Go, to pstack's arena, architect, and interrogate panels.",
+  "author": {
+    "name": "hashi-yu",
+    "url": "https://github.com/hashi-yu"
+  },
+  "homepage": "https://github.com/hashi-yu/pstack-external-seats",
+  "repository": "https://github.com/hashi-yu/pstack-external-seats",
+  "keywords": ["pstack", "pi", "opencode", "multi-model"]
+}
