@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -13,6 +14,8 @@ RUNNER = (Path(__file__).resolve().parent.parent / "plugins" / "pstack-external-
 
 FAKE = f"""#!{sys.executable}
 import json, os, subprocess, sys, time
+config_dir = os.environ.get("CURSOR_CONFIG_DIR")
+config_file = os.path.join(config_dir, "cli-config.json") if config_dir else None
 with open(os.environ["FAKE_RECORD"], "w") as f:
     json.dump({{
         "binary": os.path.basename(sys.argv[0]),
@@ -21,6 +24,8 @@ with open(os.environ["FAKE_RECORD"], "w") as f:
         "pwd_env": os.environ.get("PWD"),
         "stdin": sys.stdin.read(),
         "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
+        "cursor_config_dir": config_dir,
+        "cursor_config": json.load(open(config_file)) if config_file and os.path.exists(config_file) else None,
     }}, f)
 behavior = os.environ.get("FAKE_BEHAVIOR", "ok")
 lines = os.environ.get("FAKE_STDOUT", "").splitlines(keepends=True)
@@ -58,6 +63,21 @@ TOOL_EVENT = event("tool_use", part={"type": "tool", "tool": "read",
 ERROR_EVENT = event("error", error={"type": "provider.no-route", "message": "Model unavailable: opencode/nope"})
 
 
+def cursor_event(kind, **fields):
+    return json.dumps({"type": kind, "session_id": "c1", **fields}) + "\n"
+
+
+def cursor_result(text, is_error=False):
+    return cursor_event("result", subtype="success", is_error=is_error, duration_ms=5, result=text)
+
+
+CURSOR_INIT = cursor_event("system", subtype="init", model="Grok 4.7")
+CURSOR_DENIED = cursor_event("tool_call", subtype="completed", call_id="t1", tool_call={"shellToolCall": {
+    "args": {"command": "echo x > probe.txt"}, "result": {"permissionDenied": {}}}})
+CURSOR_ASSISTANT = cursor_event("assistant", message={"role": "assistant",
+                                                      "content": [{"type": "text", "text": "draft"}]})
+
+
 class SeatRunner(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -65,7 +85,7 @@ class SeatRunner(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name in ("opencode", "pi"):
+        for name in ("opencode", "pi", "cursor-agent"):
             self.write_fake(self.bin / name)
         self.workdir = self.tmp / "work"
         self.workdir.mkdir()
@@ -78,7 +98,8 @@ class SeatRunner(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
     def run_seat(self, mode, entry, effort="high", stdout="", exit_code=0, behavior="ok", env=None, timeout=20):
-        full_env = {k: v for k, v in os.environ.items() if k not in ("OPENCODE_BIN", "SEAT_TIMEOUT")}
+        full_env = {k: v for k, v in os.environ.items()
+                    if k not in ("OPENCODE_BIN", "CURSOR_AGENT_BIN", "CURSOR_CONFIG_DIR", "SEAT_TIMEOUT")}
         full_env.update({
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "FAKE_RECORD": str(self.record),
@@ -95,6 +116,11 @@ class SeatRunner(unittest.TestCase):
 
     def recorded(self):
         return json.loads(self.record.read_text())
+
+    def assert_cursor_config_removed(self):
+        config_dir = self.recorded()["cursor_config_dir"]
+        self.assertIsNotNone(config_dir)
+        self.assertFalse(Path(config_dir).exists(), config_dir)
 
     def test_opencode_write_seat_runs_the_write_agent_with_auto_in_the_workdir(self):
         result = self.run_seat("write", "opencode:opencode/glm-5.3-flash-free",
@@ -197,6 +223,119 @@ class SeatRunner(unittest.TestCase):
         result = self.run_seat("write", "pi:opencode-go/grok-4.7", exit_code=1)
         self.assertEqual(result.returncode, 1)
 
+    def test_cursor_write_seat_runs_cursor_agent_in_the_workspace_with_an_empty_deny_list(self):
+        result = self.run_seat("write", "cursor:grok-4.7-high", effort="xhigh",
+                               stdout=CURSOR_INIT + CURSOR_ASSISTANT + cursor_result("final answer\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "final answer\n")
+        call = self.recorded()
+        self.assertEqual(call["binary"], "cursor-agent")
+        self.assertEqual(call["argv"], [
+            "-p", "--output-format", "stream-json", "--force", "--trust", "--model", "grok-4.7-high",
+            "--workspace", str(self.workdir.resolve()), "--", "-starts with a dash\nsecond line",
+        ])
+        self.assertEqual(Path(call["cwd"]).resolve(), self.workdir.resolve())
+        self.assertEqual(call["pwd_env"], str(self.workdir.resolve()))
+        self.assertEqual(call["stdin"], "")
+        self.assertEqual(call["cursor_config"], {"version": 1, "permissions": {"allow": [], "deny": []}})
+        self.assert_cursor_config_removed()
+
+    def test_cursor_readonly_seat_denies_writes_shell_web_fetch_and_mcp(self):
+        result = self.run_seat("readonly", "cursor:grok-4.7-low-fast", stdout=cursor_result("looks fine"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "looks fine\n")
+        call = self.recorded()
+        self.assertEqual(call["cursor_config"]["permissions"],
+                         {"allow": [], "deny": ["Write(**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"]})
+        self.assertIn("--force", call["argv"])
+        self.assertNotIn("--mode", call["argv"])
+        self.assert_cursor_config_removed()
+
+    def test_cursor_events_are_logged_to_the_workdir(self):
+        lines = CURSOR_INIT + CURSOR_DENIED + cursor_result("done")
+        self.run_seat("readonly", "cursor:grok-4.7-low-fast", stdout=lines)
+        self.assertEqual((self.workdir / ".seat-events.jsonl").read_text(), lines)
+
+    def test_cursor_events_reach_the_log_while_the_seat_still_runs(self):
+        lines = CURSOR_INIT + CURSOR_DENIED + cursor_result("x")
+        self.run_seat("write", "cursor:grok-4.7-high", stdout=lines, behavior="watch-log")
+        self.assertEqual(Path(str(self.record) + ".log-seen").read_text(), lines)
+
+    def test_a_cursor_result_marked_as_an_error_fails(self):
+        result = self.run_seat("readonly", "cursor:grok-4.7-high",
+                               stdout=CURSOR_INIT + cursor_result("quota exceeded", is_error=True))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("quota exceeded", result.stderr)
+        self.assert_cursor_config_removed()
+
+    def test_a_cursor_run_without_a_result_event_fails(self):
+        result = self.run_seat("readonly", "cursor:grok-4.7-high", stdout=CURSOR_INIT + CURSOR_ASSISTANT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("result event", result.stderr)
+
+    def test_a_cursor_exit_code_is_passed_through_even_after_a_result(self):
+        result = self.run_seat("write", "cursor:grok-4.7-high", stdout=cursor_result("partial"), exit_code=3)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(result.stdout, "")
+
+    def test_a_cursor_result_with_no_text_fails(self):
+        result = self.run_seat("write", "cursor:grok-4.7-high", stdout=cursor_result("  \n"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_cursor_agent_bin_wins_over_path(self):
+        chosen = self.tmp / "elsewhere" / "my-cursor-agent"
+        chosen.parent.mkdir()
+        self.write_fake(chosen)
+        self.run_seat("write", "cursor:grok-4.7-high", stdout=cursor_result("ok"),
+                      env={"CURSOR_AGENT_BIN": str(chosen)})
+        self.assertEqual(self.recorded()["binary"], "my-cursor-agent")
+
+    def test_a_missing_cursor_agent_exits_2(self):
+        empty = self.tmp / "empty-bin"
+        empty.mkdir()
+        python_dir = str(Path(sys.executable).parent)
+        result = self.run_seat("write", "cursor:grok-4.7-high", env={
+            "PATH": os.pathsep.join([str(empty), python_dir, "/usr/bin", "/bin"]), "HOME": str(self.tmp)})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cursor-agent not found", result.stderr)
+        self.assertFalse(self.record.exists())
+
+    def test_a_hung_cursor_seat_times_out_and_its_config_is_removed(self):
+        result = self.run_seat("readonly", "cursor:grok-4.7-high", behavior="hang", env={"SEAT_TIMEOUT": "1"})
+        self.assertEqual(result.returncode, 124)
+        self.assert_cursor_config_removed()
+
+    def test_a_stopped_cursor_seat_exits_with_the_signal_and_its_config_is_removed(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("CURSOR_AGENT_BIN", "SEAT_TIMEOUT")}
+        env.update({"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_RECORD": str(self.record),
+                    "FAKE_BEHAVIOR": "hang"})
+        proc = subprocess.Popen([str(RUNNER), "write", "cursor:grok-4.7-high", str(self.workdir),
+                                 str(self.prompt), "high"], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        grandchild_file = Path(str(self.record) + ".grandchild")
+        deadline = time.monotonic() + 10
+        while not grandchild_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=10), 128 + signal.SIGTERM)
+        proc.stdout.close()
+        proc.stderr.close()
+        self.assert_cursor_config_removed()
+        grandchild = int(grandchild_file.read_text())
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            if time.monotonic() > deadline:
+                os.kill(grandchild, signal.SIGKILL)
+                self.fail(f"grandchild {grandchild} survived the stop")
+            time.sleep(0.05)
+
     def test_a_hung_seat_is_killed_with_its_process_group_at_the_timeout(self):
         started = time.monotonic()
         result = self.run_seat("write", "opencode:opencode/glm-5.3-flash-free", behavior="hang",
@@ -217,7 +356,8 @@ class SeatRunner(unittest.TestCase):
             time.sleep(0.05)
 
     def test_malformed_entries_exit_2_without_running_anything(self):
-        for entry in ("opencode/glm-5.3-flash-free", "codex:openai/gpt", "pi:grok", "opencode:a/b c"):
+        for entry in ("opencode/glm-5.3-flash-free", "codex:openai/gpt", "pi:grok", "opencode:a/b c",
+                      "cursor:grok/4.7", "cursor:", "cursor:grok 4.7", "grok-4.7-high"):
             with self.subTest(entry=entry):
                 result = self.run_seat("write", entry)
                 self.assertEqual(result.returncode, 2)

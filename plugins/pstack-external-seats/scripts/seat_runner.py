@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs one external pstack panel seat on OpenCode or Pi. See hooks/external-seats.md in this plugin.
+"""Runs one external pstack panel seat on OpenCode, Pi, or the Cursor CLI. See hooks/external-seats.md in this plugin.
 
-usage: seat_runner.py <write|readonly> <runner:provider/model> <workdir> <prompt-file> <effort>
+usage: seat_runner.py <write|readonly> <opencode|pi:provider/model or cursor:model> <workdir> <prompt-file> <effort>
 """
 import json
 import os
@@ -10,11 +10,12 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-ENTRY = re.compile(r"^(opencode|pi):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$")
+ENTRY = re.compile(r"^(?:(opencode|pi):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)|(cursor):([A-Za-z0-9._-]+))$")
 MODES = ("write", "readonly")
 DEFAULT_TIMEOUT = 1800
 EVENTS_FILE = ".seat-events.jsonl"
@@ -25,6 +26,11 @@ OPENCODE_AGENTS = {
         "execute": "deny", "webfetch": "deny", "websearch": "deny",
     }),
     "write": ("pstack-write", {"question": "deny", "task": "deny", "subagent": "deny"}),
+}
+
+CURSOR_DENY = {
+    "readonly": ["Write(**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"],
+    "write": [],
 }
 
 
@@ -51,7 +57,8 @@ def parse_args(argv, env):
         raise UsageError(f"mode must be write or readonly, got: {mode}")
     match = ENTRY.match(entry)
     if not match:
-        raise UsageError(f"entry must look like opencode:provider/model or pi:provider/model, got: {entry}")
+        raise UsageError(
+            f"entry must look like opencode:provider/model, pi:provider/model, or cursor:model, got: {entry}")
     if not Path(workdir).is_dir():
         raise UsageError(f"workdir is not a directory: {workdir}")
     try:
@@ -62,19 +69,18 @@ def parse_args(argv, env):
         timeout = float(env.get("SEAT_TIMEOUT", DEFAULT_TIMEOUT))
     except ValueError as err:
         raise UsageError(f"SEAT_TIMEOUT must be a number of seconds: {err}") from err
-    return Seat(mode, match[1], match[2], Path(workdir), prompt, effort, timeout)
+    runner, model = (match[1], match[2]) if match[1] else (match[3], match[4])
+    return Seat(mode, runner, model, Path(workdir), prompt, effort, timeout)
 
 
-def opencode_binary():
-    candidates = [os.environ.get("OPENCODE_BIN"), shutil.which("opencode"),
-                  str(Path.home() / ".opencode" / "bin" / "opencode")]
-    for candidate in candidates:
+def find_binary(env_var, name, fallback):
+    for candidate in (os.environ.get(env_var), shutil.which(name), str(Path.home() / fallback)):
         if candidate and os.access(candidate, os.X_OK):
             return candidate
-    raise UsageError("opencode not found in $OPENCODE_BIN, on PATH, or at ~/.opencode/bin/opencode")
+    raise UsageError(f"{name} not found in ${env_var}, on PATH, or at ~/{fallback}")
 
 
-def pi_command(seat):
+def pi_command(seat, _scratch):
     args = ["pi", "-p", "--no-session", "--no-context-files", "--no-approve", "--model", seat.model]
     if seat.mode == "readonly":
         args += ["--tools", "read,grep,find,ls"]
@@ -87,13 +93,24 @@ def read_pi_output(stdout, _seat):
     return stdout.read(), []
 
 
+def logged_events(stdout, seat):
+    with open(seat.workdir / EVENTS_FILE, "w") as log:
+        for line in iter(stdout.readline, ""):
+            log.write(line)
+            log.flush()
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
 # OpenCode's model#variant names differ per model and are unmeasured, so effort is ignored here.
-def opencode_command(seat):
+def opencode_command(seat, _scratch):
     agent, permission = OPENCODE_AGENTS[seat.mode]
     config = {"agent": {agent: {
         "mode": "primary", "description": f"{seat.mode} seat for pstack panels", "permission": permission,
     }}}
-    args = [opencode_binary(), "run", "--standalone", "--format", "json", "-m", seat.model, "--agent", agent]
+    args = [find_binary("OPENCODE_BIN", "opencode", ".opencode/bin/opencode"), "run", "--standalone", "--format", "json", "-m", seat.model, "--agent", agent]
     if seat.mode == "write":
         args.append("--auto")
     # opencode run sends the message twice when it follows "--", and reads a message that
@@ -104,25 +121,46 @@ def opencode_command(seat):
 
 def read_opencode_events(stdout, seat):
     final_text, errors = "", []
-    with open(seat.workdir / EVENTS_FILE, "w") as log:
-        for line in iter(stdout.readline, ""):
-            log.write(line)
-            log.flush()
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "text":
-                final_text = event.get("part", {}).get("text", "")
-            elif event.get("type") == "error":
-                error = event.get("error", {})
-                errors.append(f"{error.get('type', 'error')}: {error.get('message', '')}")
+    for event in logged_events(stdout, seat):
+        if event.get("type") == "text":
+            final_text = event.get("part", {}).get("text", "")
+        elif event.get("type") == "error":
+            error = event.get("error", {})
+            errors.append(f"{error.get('type', 'error')}: {error.get('message', '')}")
     return final_text, errors
+
+
+# Cursor model IDs carry the effort in their name, so effort is ignored here. The CLI reads
+# its permissions from $CURSOR_CONFIG_DIR/cli-config.json and rewrites that file, so each run
+# gets its own directory; the login lives elsewhere and survives the switch. An empty deny
+# list also keeps the owner's own ~/.cursor/cli-config.json rules out of a write seat.
+def cursor_command(seat, scratch):
+    config_dir = scratch / "cursor-config"
+    config_dir.mkdir()
+    config = {"version": 1, "permissions": {"allow": [], "deny": CURSOR_DENY[seat.mode]}}
+    (config_dir / "cli-config.json").write_text(json.dumps(config))
+    args = [find_binary("CURSOR_AGENT_BIN", "cursor-agent", ".local/bin/cursor-agent"),
+            "-p", "--output-format", "stream-json", "--force", "--trust",
+            "--model", seat.model, "--workspace", str(seat.workdir.resolve()), "--", seat.prompt]
+    return args, {"CURSOR_CONFIG_DIR": str(config_dir)}
+
+
+def read_cursor_events(stdout, seat):
+    result = None
+    for event in logged_events(stdout, seat):
+        if event.get("type") == "result":
+            result = event
+    if result is None:
+        return "", ["ended without a result event"]
+    if result.get("is_error"):
+        return "", [f"result event reported an error: {result.get('result', '')}"]
+    return result.get("result", ""), []
 
 
 RUNNERS = {
     "pi": (pi_command, read_pi_output),
     "opencode": (opencode_command, read_opencode_events),
+    "cursor": (cursor_command, read_cursor_events),
 }
 
 
@@ -133,9 +171,9 @@ def kill_group(proc):
         pass
 
 
-def run(seat):
+def run(seat, scratch):
     command, read_output = RUNNERS[seat.runner]
-    argv, extra_env = command(seat)
+    argv, extra_env = command(seat, scratch)
     name = f"{seat.runner}:{seat.model}"
     # A new session puts the child and anything it spawns (opencode --standalone starts a
     # server) in one process group, so a timeout or a stop can kill all of it. OpenCode
@@ -189,7 +227,9 @@ def run(seat):
 
 def main():
     try:
-        return run(parse_args(sys.argv[1:], os.environ))
+        # The signal handler exits through SystemExit, so this directory goes on every exit path.
+        with tempfile.TemporaryDirectory(prefix="seat-") as scratch:
+            return run(parse_args(sys.argv[1:], os.environ), Path(scratch))
     except UsageError as err:
         print(f"seat_runner.py: {err}", file=sys.stderr)
         return 2
