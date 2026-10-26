@@ -15,6 +15,7 @@
     "deepseek",
     "grok",
     "kimi",
+    "glm",
     "litellm",
     "ollama",
     "external seat",

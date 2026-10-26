@@ -19,6 +19,8 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 ## インストールする
 
+このリポジトリは非公開です。Claude Code はマーケットプレイスを HTTPS で取得するので、git が github.com の HTTPS 認証を使える状態にしておきます。`gh` を使うなら、`gh auth login` のあとに `gh auth setup-git` を一度実行します。
+
 1. マーケットプレイスを追加します。
 
 	```sh
@@ -32,6 +34,8 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 	```
 
 3. Claude Code を再起動します。
+
+1 つのプロジェクトだけで使うときは、手順 1 と 2 のコマンドに `--scope project` を付けて、そのプロジェクトのディレクトリで実行します。
 
 プロジェクトの `CLAUDE.md` に `## External seats on pstack panels` の節がある場合は、その節と `.claude/scripts/pi-runner.sh` を削除してください。残すと同じルールが 2 回入り、それぞれ別の `pi-runner.sh` を指します。
 
