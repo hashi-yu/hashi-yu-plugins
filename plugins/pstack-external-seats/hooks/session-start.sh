@@ -11,9 +11,9 @@ if [ ! -r "$rule" ]; then
   exit 1
 fi
 
-# external_models is a comma-separated list of runner:provider/model entries. Claude
-# Code exports the option only once the user saves a value, so an unset or empty
-# option falls back to the default declared in plugin.json.
+# external_models is a comma-separated list of opencode:provider/model, pi:provider/model,
+# and cursor:model entries. Claude Code exports the option only once the user saves a
+# value, so an unset or empty option falls back to the default declared in plugin.json.
 configured=${CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS:-}
 if [ -z "$configured" ]; then
   configured=$(sed -n 's/^ *"default": "\(.*\)",\{0,1\}$/\1/p' "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")
@@ -24,9 +24,10 @@ if [ -z "$models" ]; then
   echo "session-start.sh: no external models configured and no default in plugin.json" >&2
   exit 1
 fi
-bad=$(printf '%s\n' "$models" | grep -Ev '^(opencode|pi):[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || true)
+bad=$(printf '%s\n' "$models" |
+  grep -Ev '^((opencode|pi):[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|cursor:[A-Za-z0-9._-]+)$' || true)
 if [ -n "$bad" ]; then
-  printf 'session-start.sh: external_models entries must look like opencode:provider/model or pi:provider/model: %s\n' \
+  printf 'session-start.sh: external_models entries must look like opencode:provider/model, pi:provider/model, or cursor:model: %s\n' \
     "$(printf '%s' "$bad" | tr '\n' ' ')" >&2
   exit 1
 fi

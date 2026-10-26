@@ -1,7 +1,7 @@
 {
   "name": "pstack-external-seats",
-  "version": "0.3.0",
-  "description": "Adds external model seats, each run on OpenCode or Pi, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is two free OpenCode models and one OpenCode Go model on Pi.",
+  "version": "0.4.0",
+  "description": "Adds external model seats, each run on OpenCode, Pi, or the Cursor CLI, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is two free OpenCode models and Grok on the Cursor CLI.",
   "author": {
     "name": "hashi-yu",
     "url": "https://github.com/hashi-yu"
@@ -12,14 +12,15 @@
     "pstack",
     "pi",
     "opencode",
+    "cursor",
     "multi-model"
   ],
   "userConfig": {
     "external_models": {
       "type": "string",
       "title": "External models",
-      "description": "Comma-separated runner:provider/model entries that sit on pstack panels as external seats. The runner is opencode or pi, such as opencode:opencode/glm-5.3-flash-free or pi:opencode-go/grok-4.7. List the model IDs with opencode models --standalone or pi --list-models. Leave empty for the default list.",
-      "default": "opencode:opencode/deepseek-v4.1-flash-free, opencode:opencode/glm-5.3-flash-free, pi:opencode-go/grok-4.7"
+      "description": "Comma-separated entries that sit on pstack panels as external seats: opencode:provider/model, pi:provider/model, or cursor:model, such as opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3, or cursor:grok-4.7-high. List the model IDs with opencode models --standalone, pi --list-models, or cursor-agent --list-models. Leave empty for the default list.",
+      "default": "opencode:opencode/deepseek-v4.1-flash-free, opencode:opencode/glm-5.3-flash-free, cursor:grok-4.7-high"
     }
   }
 }
