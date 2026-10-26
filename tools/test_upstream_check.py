@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from tools import upstream_check as uc
@@ -51,7 +52,7 @@ def section(markdown, heading):
 
 
 class UpstreamCheckTest(unittest.TestCase):
-    def test_dependency_path_change_is_listed_under_its_section(self):
+    def test_dependency_change_without_other_signals_is_quiet(self):
         report, md = render(
             compare_payload(
                 [
@@ -63,7 +64,9 @@ class UpstreamCheckTest(unittest.TestCase):
         deps = section(md, "依存ファイルの変更")
         self.assertIn("`plugins/pstack/skills/arena/SKILL.md`", deps)
         self.assertNotIn("README.md", deps)
-        self.assertEqual(uc.exit_code(report), uc.EXIT_NEW_COMMITS)
+        self.assertEqual(uc.classify(report), uc.Result.QUIET)
+        self.assertEqual(uc.Result.QUIET, 11)
+        self.assertIn("判定: 確認不要", md)
         self.assertTrue(md.startswith(f"# pstack upstream: {BASE[:7]}...{HEAD[:7]}\n"))
         self.assertIn(f"https://github.com/owner/upstream/compare/{BASE}...{HEAD}", md)
 
@@ -84,8 +87,8 @@ class UpstreamCheckTest(unittest.TestCase):
         self.assertIn("`plugins/pstack/skills/tournament/SKILL.md`", deps)
         self.assertIn("`plugins/pstack/skills/arena/SKILL.md`", deps)
 
-    def test_keyword_on_added_line_is_an_overlap_hit_case_insensitively(self):
-        _, md = render(
+    def test_keyword_on_added_line_is_a_signal_case_insensitively(self):
+        report, md = render(
             compare_payload(
                 [file_change("docs/providers.md", "@@ -0,0 +1,2 @@\n+Run panels on OpenCode Go\n+plain line")]
             )
@@ -94,9 +97,23 @@ class UpstreamCheckTest(unittest.TestCase):
         self.assertIn("`opencode`: 1 行", overlap)
         self.assertIn("`docs/providers.md`: `Run panels on OpenCode Go`", overlap)
         self.assertIn("変更はありません。", section(md, "依存ファイルの変更"))
+        self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
+        self.assertEqual(uc.Result.SIGNAL, 10)
+        self.assertIn("判定: 要確認（重なりの可能性）", md)
+
+    def test_committed_config_ignores_opencode_the_runtime_but_catches_opencode_go(self):
+        with open(uc.DEFAULT_CONFIG, encoding="utf-8") as f:
+            config = uc.parse_config(json.load(f))
+        runtime = compare_payload([file_change("docs/runtimes.md", "@@ -0,0 +1 @@\n+pstack runs on OpenCode too")])
+        report = uc.parse_compare(runtime, config, HEAD)
+        self.assertEqual(report.overlap_hits, ())
+        self.assertEqual(uc.classify(report), uc.Result.QUIET)
+        seats = compare_payload([file_change("docs/seats.md", "@@ -0,0 +1 @@\n+add opencode-go/qwen-9 seats")])
+        hits = uc.parse_compare(seats, config, HEAD).overlap_hits
+        self.assertEqual([hit.keyword for hit in hits], ["opencode-go"])
 
     def test_keyword_on_removed_or_context_line_is_not_a_hit(self):
-        _, md = render(
+        report, md = render(
             compare_payload(
                 [
                     file_change(
@@ -109,18 +126,32 @@ class UpstreamCheckTest(unittest.TestCase):
         overlap = section(md, "重なりの可能性（キーワード）")
         self.assertIn("キーワードは見つかりませんでした。", overlap)
         self.assertNotIn("docs/providers.md", overlap)
+        self.assertEqual(uc.classify(report), uc.Result.QUIET)
 
     def test_no_new_commits_exits_zero(self):
         report, md = render(compare_payload([], commits=[], status="identical"))
-        self.assertEqual(uc.exit_code(report), uc.EXIT_UP_TO_DATE)
+        self.assertEqual(uc.classify(report), uc.Result.UP_TO_DATE)
+        self.assertEqual(uc.Result.UP_TO_DATE, 0)
         self.assertIn("新しいコミットはありません。やることはありません。", md)
         self.assertNotIn("## 次にやること", md)
 
-    def test_truncated_commit_and_file_lists_are_noted(self):
-        files = [file_change(f"src/f{i}.txt", "@@ -1 +1 @@\n+x") for i in range(uc.COMPARE_FILE_LIMIT)]
-        _, md = render(compare_payload(files, total_commits=400))
-        self.assertIn("400 件中 1 件だけです", md)
-        self.assertIn(f"上限の {uc.COMPARE_FILE_LIMIT} 件です", md)
+    def test_each_kind_of_incomplete_scan_is_a_signal(self):
+        plain = [file_change("src/a.txt", "@@ -1 +1 @@\n+x")]
+        cases = {
+            "400 件中 1 件だけです": compare_payload(plain, total_commits=400),
+            f"上限の {uc.COMPARE_FILE_LIMIT} 件です": compare_payload(
+                [file_change(f"src/f{i}.txt", "@@ -1 +1 @@\n+x") for i in range(uc.COMPARE_FILE_LIMIT)]
+            ),
+            "`big.bin`": compare_payload([{"filename": "big.bin", "status": "modified", "changes": 9}]),
+        }
+        for note, payload in cases.items():
+            with self.subTest(note=note):
+                report, md = render(payload)
+                self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
+                self.assertIn("判定: 要確認（未検査の差分）", md)
+                self.assertIn(note, md)
+        report, _ = render(compare_payload(plain))
+        self.assertEqual(uc.classify(report), uc.Result.QUIET)
 
     def test_upstream_text_cannot_mention_users(self):
         _, md = render(compare_payload([], commits=[commit(HEAD, "Thanks @someone, see `x`")]))

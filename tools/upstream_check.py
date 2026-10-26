@@ -1,7 +1,8 @@
 """Report what changed upstream in pstack-claude since the last reviewed commit.
 
-Exit codes: 0 when upstream has no commits after the base, 10 when it has new
-commits (report on stdout), 2 on any error (message on stderr).
+Exit codes: 0 when upstream has no commits after the base, 10 when the new
+commits need the owner's review, 11 when they do not (report on stdout for all
+three), 2 on any error (message on stderr).
 """
 
 import argparse
@@ -10,10 +11,9 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from enum import Enum, IntEnum
 from pathlib import Path
 
-EXIT_UP_TO_DATE = 0
-EXIT_NEW_COMMITS = 10
 EXIT_ERROR = 2
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "upstream-watch.json"
@@ -33,6 +33,19 @@ SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 class UpstreamCheckError(Exception):
     pass
+
+
+class Result(IntEnum):
+    """The value is the process exit code."""
+
+    UP_TO_DATE = 0
+    SIGNAL = 10
+    QUIET = 11
+
+
+class Reason(Enum):
+    OVERLAP = "重なりの可能性"
+    INCOMPLETE_SCAN = "未検査の差分"
 
 
 @dataclass(frozen=True)
@@ -83,6 +96,10 @@ class Report:
     @property
     def commits_truncated(self) -> bool:
         return self.total_commits > len(self.commits)
+
+    @property
+    def scan_incomplete(self) -> bool:
+        return self.commits_truncated or self.files_truncated or bool(self.unscanned_paths)
 
 
 def parse_config(raw: object) -> WatchConfig:
@@ -174,8 +191,19 @@ def added_lines(patch: str) -> list[str]:
     ]
 
 
-def exit_code(report: Report) -> int:
-    return EXIT_NEW_COMMITS if report.total_commits > 0 else EXIT_UP_TO_DATE
+def signal_reasons(report: Report) -> tuple[Reason, ...]:
+    """Dependency changes are context for the owner and never a reason on their own."""
+    checks = {
+        Reason.OVERLAP: bool(report.overlap_hits),
+        Reason.INCOMPLETE_SCAN: report.scan_incomplete,
+    }
+    return tuple(reason for reason, hit in checks.items() if hit)
+
+
+def classify(report: Report) -> Result:
+    if report.total_commits == 0:
+        return Result.UP_TO_DATE
+    return Result.SIGNAL if signal_reasons(report) else Result.QUIET
 
 
 def render_markdown(report: Report) -> str:
@@ -210,14 +238,21 @@ def render_markdown(report: Report) -> str:
         notes.append(f"差分が返らなかったため、キーワードを検査していないファイル: {paths}")
     if notes:
         out += [""] + [f"> 注意: {n}" for n in notes]
-    if report.total_commits == 0:
+    result = classify(report)
+    if result is Result.UP_TO_DATE:
         return "\n".join(out + ["", "新しいコミットはありません。やることはありません。", ""])
+
+    if result is Result.SIGNAL:
+        reasons = "、".join(reason.value for reason in signal_reasons(report))
+        out += ["", f"判定: 要確認（{reasons}）"]
+    else:
+        out += ["", "判定: 確認不要。要確認にする変更はありませんでした。"]
 
     out += [
         "",
         "## 依存ファイルの変更",
         "",
-        "このアドオンのルールが前提にしているファイルです。変更があれば、ルールがまだ正しく動くか確認してください。",
+        "このアドオンのルールが前提にしているファイルです。参考情報で、これだけでは要確認になりません。",
         "",
     ]
     if report.dependency_changes:
@@ -256,6 +291,9 @@ def render_markdown(report: Report) -> str:
             out.append(f"- ほか {len(report.commits) - MAX_COMMITS_SHOWN} 件。比較リンクで確認してください。")
     else:
         out.append("新しいコミットはありません。")
+
+    if result is Result.QUIET:
+        return "\n".join(out + ["", "## 次にやること", "", "対応は要りません。", ""])
 
     out += [
         "",
@@ -327,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
 
     print(render_markdown(report))
-    return exit_code(report)
+    return classify(report)
 
 
 if __name__ == "__main__":
