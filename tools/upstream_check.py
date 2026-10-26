@@ -4,8 +4,6 @@ Exit codes: 0 when upstream has no commits after the base, 10 when it has new
 commits (report on stdout), 2 on any error (message on stderr).
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re
