@@ -1,6 +1,6 @@
 # pstack-external-seats
 
-pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足す Claude Code プラグインです。足すモデルは設定項目 `external_models` で決まります（「外部モデルを変える」を参照）。各席は、OpenCode と Pi のうち設定で選んだほうで動きます。既定では、OpenCode で動く無料モデル 2 つと、Pi で動く OpenCode Go のモデル 1 つです。
+pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足す Claude Code プラグインです。足すモデルは設定項目 `external_models` で決まります（「外部モデルを変える」を参照）。各席は、OpenCode、Pi、Cursor CLI のうち、設定で選んだクライアントで動きます。既定では、OpenCode で動く無料モデル 2 つと、Cursor CLI で動く Grok 1 つです。
 
 pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude)) には手を入れません。本体は `/plugin update` だけで最新版に追従できます。
 
@@ -8,7 +8,7 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 セッションの開始時と再開時、`/clear` の後、コンパクションの後に、SessionStart フックが `plugins/pstack-external-seats/hooks/external-seats.md` を出力します。Claude Code はフックの出力をセッションのコンテキストに入れます。pstack も同じ方法で poteto-mode の指示を入れています。
 
-`external-seats.md` の中の `{{SEAT_RUNNER}}` は、フックが出力するときに `scripts/seat_runner.py` の絶対パスに置き換わります。`seat_runner.py` は 1 席分のモデルを OpenCode か Pi で実行するスクリプトです。席の最後の応答を標準出力に書き、成功すると 0、失敗すると 0 以外の終了コードで終わります。
+`external-seats.md` の中の `{{SEAT_RUNNER}}` は、フックが出力するときに `scripts/seat_runner.py` の絶対パスに置き換わります。`seat_runner.py` は 1 席分のモデルを OpenCode、Pi、Cursor CLI のどれかで実行するスクリプトです。席の最後の応答を標準出力に書き、成功すると 0、失敗すると 0 以外の終了コードで終わります。
 
 このプラグインを有効にしたプロジェクトでは、どのプロジェクトでもルールが入ります。ユーザースコープでインストールすると、すべてのプロジェクトが対象になります。
 
@@ -17,7 +17,8 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 - pstack プラグインがインストールされていること。このプラグインは pstack のパネルに席を足すだけで、単体では何もしません。
 - `python3` が `PATH` にあること。`seat_runner.py` は Python 3 の標準ライブラリだけを使います。
 - `opencode:` の席を使うなら、OpenCode v2 がインストールされていること。`seat_runner.py` は、環境変数 `OPENCODE_BIN`、`PATH`、`~/.opencode/bin/opencode` の順に `opencode` を探します。
-- `pi:` の席を使うなら、`pi` コマンドが `PATH` にあり、席のモデルのプロバイダーにサインインしていること。既定値の `pi:` の席は OpenCode Go を使います。
+- `pi:` の席を使うなら、`pi` コマンドが `PATH` にあり、席のモデルのプロバイダーにサインインしていること。
+- `cursor:` の席を使うなら、Cursor CLI がインストールされ、`cursor-agent login` でサインインしていること。`seat_runner.py` は、環境変数 `CURSOR_AGENT_BIN`、`PATH`、`~/.local/bin/cursor-agent` の順に `cursor-agent` を探します。既定値には `cursor:` の席が 1 つ入っています。
 
 ## インストールする
 
@@ -43,48 +44,66 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 ## 外部モデルを変える
 
-外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、`runner:provider/model` の形のエントリをカンマで区切った並びです。エントリ 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
+外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、エントリをカンマで区切った並びです。エントリの形は `opencode:provider/model`、`pi:provider/model`、`cursor:model` のどれかです。エントリ 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
 
-エントリの前半の `runner` は、その席を動かすクライアントです。
+エントリの `:` より前の部分 (`runner`) は、その席を動かすクライアントです。`:` より後ろは、そのクライアントが受け付けるモデル ID です。
 
-| `runner` | クライアント | `provider/model` の調べ方 | 例 |
+| `runner` | クライアント | モデル ID の調べ方 | 例 |
 | --- | --- | --- | --- |
 | `opencode` | OpenCode v2 | `opencode models --standalone` | `opencode:opencode/glm-5.3-flash-free` |
-| `pi` | Pi | `pi --list-models` | `pi:opencode-go/grok-4.7` |
+| `pi` | Pi | `pi --list-models` | `pi:opencode-go/kimi-k3` |
+| `cursor` | Cursor CLI (`cursor-agent`) | `cursor-agent --list-models` | `cursor:grok-4.7-high` |
+
+Cursor のモデル ID には `provider/` の部分がありません。推論の強さは ID の名前に入っています。たとえば Grok 4.7 には `grok-4.7-low`、`grok-4.7-medium`、`grok-4.7-high`、`grok-4.7-xhigh` があり、それぞれに末尾が `-fast` の ID もあります。
 
 既定値は次の 3 つです。
 
 - `opencode:opencode/deepseek-v4.1-flash-free`
 - `opencode:opencode/glm-5.3-flash-free`
-- `pi:opencode-go/grok-4.7`
+- `cursor:grok-4.7-high`
 
 `opencode/` で始まる 2 つは OpenCode Zen の無料モデルです。[OpenCode Zen のドキュメント](https://opencode.ai/docs/zen/)によると、無料モデルは期間限定で無料です。また、無料のチャットモデルは OpenCode のクライアントからしか使えません。そのため、この 2 つは `pi:` ではなく `opencode:` の席で動かします。無料の期間が終わったら、既定値か設定値を別のモデルに変えてください。
+
+`cursor:grok-4.7-high` は、Cursor CLI で Grok 4.7 を動かします。この席の利用料は、`cursor-agent` にサインインしているアカウントの Cursor のプランにかかります。
 
 値を変えるには、Claude Code の `/config` パネルで **External models** の行を編集します。シェルからは次のように変えます。
 
 	```sh
-	echo '{"external_models": "opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3"}' |
+	echo '{"external_models": "opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3, cursor:grok-4.7-medium"}' |
 	  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
 	```
 
-変更は次に始まるセッションから効きます。値を空にすると既定値に戻ります。`opencode:` か `pi:` で始まらないエントリと、`provider/model` の形でないエントリは、1 つでもあるとセッション開始フックがエラーで止まります。そのときルールは注入されません。エラーメッセージには、その不正なエントリが入ります。
+変更は次に始まるセッションから効きます。値を空にすると既定値に戻ります。3 つの形のどれにも当たらないエントリが 1 つでもあると、セッション開始フックがエラーで止まります。たとえば、`pi:grok-4.7` のように `provider/` のない `pi:` のエントリや、`cursor:xai/grok-4.7` のように `provider/` の付いた `cursor:` のエントリです。そのときルールは注入されません。エラーメッセージには、その不正なエントリが入ります。
 
 ## 席の動き方
 
-`opencode:` の席と `pi:` の席では、次の点が違います。
+席の動き方は、`runner` ごとに次の点が違います。
 
-| 項目 | `opencode:` の席 | `pi:` の席 |
-| --- | --- | --- |
-| 実行するコマンド | `opencode run --standalone --format json`。席ごとに専用のサーバーを起動するので、手元で使っている OpenCode のセッションには触りません。 | `pi -p --no-session --no-context-files` |
-| `readonly` の席が使えるツール | `read`、`glob`、`grep`、`skill` | `read`、`grep`、`find`、`ls` |
-| 推論の強さ (`<effort>`) | 無視します。OpenCode のモデルごとの推論の段階名を確かめていないためです。 | `--thinking` に渡します。`session` のときは渡しません。 |
-| 進み具合のログ | 作業ディレクトリの `.seat-events.jsonl` | なし |
+| 項目 | `opencode:` の席 | `pi:` の席 | `cursor:` の席 |
+| --- | --- | --- | --- |
+| 実行するコマンド | `opencode run --standalone --format json`。席ごとに専用のサーバーを起動するので、手元で使っている OpenCode のセッションには触りません。 | `pi -p --no-session --no-context-files` | `cursor-agent -p --output-format stream-json --force --trust --workspace <workdir>` |
+| `readonly` の席が使えるツール | `read`、`glob`、`grep`、`skill` | `read`、`grep`、`find`、`ls` | Write、Shell、WebFetch、Mcp を拒否した残り。ファイルの読み取りはできます。 |
+| 推論の強さ (`<effort>`) | 無視します。OpenCode のモデルごとの推論の段階名を確かめていないためです。 | `--thinking` に渡します。`session` のときは渡しません。 | 無視します。推論の強さはモデル ID で選びます。 |
+| 進み具合のログ | 作業ディレクトリの `.seat-events.jsonl` | なし | 作業ディレクトリの `.seat-events.jsonl` |
 
-どちらの席も、標準入力は空です。`write` の席は許可の確認なしで動くので、席ごとに専用の worktree か出力ディレクトリを渡します。
+どの席も、標準入力は空です。`write` の席は許可の確認なしで動くので、席ごとに専用の worktree か出力ディレクトリを渡します。
+
+### `cursor:` の席の権限
+
+`seat_runner.py` は、`cursor:` の席を起動するたびに一時ディレクトリを作り、そこに `cli-config.json` を書きます。環境変数 `CURSOR_CONFIG_DIR` でこのディレクトリを `cursor-agent` に渡し、席が終わったらディレクトリごと削除します。`cursor-agent` はこのファイルを書き換えるので、席ごとに新しいディレクトリを使います。サインインの情報はこのディレクトリの外にあるので、席でもサインインしたままです。
+
+`cli-config.json` の拒否リスト (`permissions.deny`) は、席の種類で決まります。
+
+| 席の種類 | 拒否リスト |
+| --- | --- |
+| `readonly` | `Write(**)`、`Shell(*)`、`WebFetch(*)`、`Mcp(*:*)` |
+| `write` | なし |
+
+`--force` を付けるので、拒否リストにないツールは確認なしで動きます。`write` の席の拒否リストは空なので、`~/.cursor/cli-config.json` に書いた自分の設定は席に効きません。`readonly` の席にも `--mode ask` や `--mode plan` は使いません。ask モードではモデルが自分で書き込みを断りましたが、クライアントが書き込みを止めるかどうかは確かめていないためです。
 
 ### 進み具合を見る
 
-`opencode:` の席は、OpenCode が出すイベントを 1 行 1 つの JSON で、作業ディレクトリの `.seat-events.jsonl` に届いた順に書きます。席が動いている間にこのファイルを読めば、どのツールを使ったかなど、席の進み具合がわかります。ファイルは席を起動するたびに空から書き直します。
+`opencode:` と `cursor:` の席は、クライアントが出すイベントを 1 行 1 つの JSON で、作業ディレクトリの `.seat-events.jsonl` に届いた順に書きます。席が動いている間にこのファイルを読めば、どのツールを使ったかなど、席の進み具合がわかります。ファイルは席を起動するたびに空から書き直します。`cursor:` の席では、拒否されたツール呼び出しの結果に `permissionDenied` か `writePermissionDenied` が入ります。
 
 ```sh
 tail -f <workdir>/.seat-events.jsonl
@@ -106,9 +125,9 @@ SEAT_TIMEOUT=600 <seat_runner.py のパス> readonly opencode:opencode/glm-5.3-f
 | --- | --- |
 | 0 | 席が最後の応答を返しました。応答は標準出力にあります。 |
 | 124 | 時間切れで止めました。 |
-| 2 | 引数が不正です。エントリの形が違う、作業ディレクトリがない、`opencode` が見つからない、などです。 |
+| 2 | 引数が不正です。エントリの形が違う、作業ディレクトリがない、`opencode` か `cursor-agent` が見つからない、などです。 |
 | 127 | `pi` コマンドが見つからないなど、クライアントを起動できませんでした。 |
-| そのほかの 0 以外 | 席が失敗しました。OpenCode の `error` イベントがあった、応答が空だった、またはクライアントが 0 以外で終わった場合です。 |
+| そのほかの 0 以外 | 席が失敗しました。OpenCode の `error` イベントがあった、Cursor の `result` イベントがないかエラーを示していた、応答が空だった、またはクライアントが 0 以外で終わった場合です。 |
 
 外部の席をしばらく止めるときは、プラグインを無効にします。
 
