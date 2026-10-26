@@ -1,0 +1,31 @@
+{
+  "repo": "michael-denyer/pstack-claude",
+  "branch": "main",
+  "reviewed": "356c6e0f978df729eb16f227d795f34d221c5aad",
+  "dependencies": [
+    "plugins/pstack/skills/arena/",
+    "plugins/pstack/skills/architect/",
+    "plugins/pstack/skills/interrogate/",
+    "plugins/pstack/skills/setup-pstack/",
+    "plugins/pstack/skills/poteto-mode/references/pi-tools.md",
+    "plugins/pstack/hooks/",
+    "plugins/pstack/pi/",
+    "plugins/pstack/models.json"
+  ],
+  "overlap_keywords": [
+    "opencode",
+    "openrouter",
+    "deepseek",
+    "grok",
+    "kimi",
+    "litellm",
+    "ollama",
+    "external seat",
+    "external model",
+    "pi -p",
+    "pi --mode",
+    "ANTHROPIC_BASE_URL",
+    "non-Claude",
+    "other provider"
+  ]
+}

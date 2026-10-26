@@ -1,0 +1,336 @@
+"""Report what changed upstream in pstack-claude since the last reviewed commit.
+
+Exit codes: 0 when upstream has no commits after the base, 10 when it has new
+commits (report on stdout), 2 on any error (message on stderr).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+EXIT_UP_TO_DATE = 0
+EXIT_NEW_COMMITS = 10
+EXIT_ERROR = 2
+
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "upstream-watch.json"
+
+# GitHub's compare API returns at most 300 files and does not say how many it dropped.
+COMPARE_FILE_LIMIT = 300
+# Keeps the report under GitHub's 65536-character issue body limit.
+MAX_COMMITS_SHOWN = 50
+MAX_HITS_SHOWN_PER_KEYWORD = 5
+MAX_LINE_CHARS = 160
+
+CONFIG_KEYS = {"repo", "branch", "reviewed", "dependencies", "overlap_keywords"}
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+class UpstreamCheckError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class WatchConfig:
+    repo: str
+    branch: str
+    reviewed: str
+    dependencies: tuple[str, ...]
+    overlap_keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Commit:
+    sha: str
+    title: str
+    author: str
+    date: str
+
+
+@dataclass(frozen=True)
+class DependencyChange:
+    path: str
+    status: str
+    previous_path: str | None
+
+
+@dataclass(frozen=True)
+class OverlapHit:
+    keyword: str
+    path: str
+    line: str
+
+
+@dataclass(frozen=True)
+class Report:
+    repo: str
+    branch: str
+    base: str
+    head: str
+    status: str
+    total_commits: int
+    commits: tuple[Commit, ...]
+    dependency_changes: tuple[DependencyChange, ...]
+    overlap_hits: tuple[OverlapHit, ...]
+    unscanned_paths: tuple[str, ...]
+    files_truncated: bool
+
+    @property
+    def commits_truncated(self) -> bool:
+        return self.total_commits > len(self.commits)
+
+
+def parse_config(raw: object) -> WatchConfig:
+    if not isinstance(raw, dict):
+        raise UpstreamCheckError("upstream-watch.json: top level must be an object")
+    keys = set(raw)
+    if keys != CONFIG_KEYS:
+        missing = sorted(CONFIG_KEYS - keys)
+        unknown = sorted(keys - CONFIG_KEYS)
+        raise UpstreamCheckError(
+            f"upstream-watch.json: missing keys {missing}, unknown keys {unknown}"
+        )
+    if not isinstance(raw["repo"], str) or not REPO_RE.match(raw["repo"]):
+        raise UpstreamCheckError("upstream-watch.json: repo must look like owner/name")
+    if not isinstance(raw["branch"], str) or not raw["branch"]:
+        raise UpstreamCheckError("upstream-watch.json: branch must be a non-empty string")
+    if not isinstance(raw["reviewed"], str) or not FULL_SHA_RE.match(raw["reviewed"]):
+        raise UpstreamCheckError("upstream-watch.json: reviewed must be a full 40-character SHA")
+    for key in ("dependencies", "overlap_keywords"):
+        value = raw[key]
+        if not isinstance(value, list) or not value or not all(
+            isinstance(item, str) and item for item in value
+        ):
+            raise UpstreamCheckError(
+                f"upstream-watch.json: {key} must be a non-empty list of non-empty strings"
+            )
+    return WatchConfig(
+        repo=raw["repo"],
+        branch=raw["branch"],
+        reviewed=raw["reviewed"],
+        dependencies=tuple(raw["dependencies"]),
+        overlap_keywords=tuple(raw["overlap_keywords"]),
+    )
+
+
+def parse_compare(payload: dict, config: WatchConfig, head: str) -> Report:
+    commits = tuple(
+        Commit(
+            sha=c["sha"],
+            title=c["commit"]["message"].splitlines()[0] if c["commit"]["message"] else "",
+            author=(c.get("author") or {}).get("login") or c["commit"]["author"]["name"],
+            date=c["commit"]["author"]["date"],
+        )
+        for c in payload["commits"]
+    )
+    files = payload.get("files") or []
+
+    dependency_changes = []
+    overlap_hits: list[OverlapHit] = []
+    unscanned = []
+    for f in files:
+        path = f["filename"]
+        previous = f.get("previous_filename")
+        if any(p.startswith(config.dependencies) for p in (path, previous) if p):
+            dependency_changes.append(DependencyChange(path, f["status"], previous))
+        patch = f.get("patch")
+        if patch is None:
+            if f.get("changes", 0):
+                unscanned.append(path)
+            continue
+        for line in added_lines(patch):
+            folded = line.casefold()
+            overlap_hits += [
+                OverlapHit(keyword, path, line.strip())
+                for keyword in config.overlap_keywords
+                if keyword.casefold() in folded
+            ]
+
+    return Report(
+        repo=config.repo,
+        branch=config.branch,
+        base=payload["base_commit"]["sha"],
+        head=head,
+        status=payload["status"],
+        total_commits=payload["total_commits"],
+        commits=commits,
+        dependency_changes=tuple(dependency_changes),
+        overlap_hits=tuple(dict.fromkeys(overlap_hits)),
+        unscanned_paths=tuple(unscanned),
+        files_truncated=len(files) >= COMPARE_FILE_LIMIT,
+    )
+
+
+def added_lines(patch: str) -> list[str]:
+    return [
+        line[1:]
+        for line in patch.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+
+
+def exit_code(report: Report) -> int:
+    return EXIT_NEW_COMMITS if report.total_commits > 0 else EXIT_UP_TO_DATE
+
+
+def render_markdown(report: Report) -> str:
+    base7, head7 = report.base[:7], report.head[:7]
+    compare_url = f"https://github.com/{report.repo}/compare/{report.base}...{report.head}"
+    out = [
+        f"# pstack upstream: {base7}...{head7}",
+        "",
+        f"対象は `{report.repo}` の `{report.branch}` です。",
+        "",
+        f"範囲: [`{base7}...{head7}`]({compare_url})（新しいコミット {report.total_commits} 件）",
+    ]
+
+    notes = []
+    if report.status in ("behind", "diverged"):
+        notes.append(
+            f"基点 `{base7}` は `{report.branch}` の履歴にありません（status: {report.status}）。"
+            "上流で履歴が書き換えられた可能性があります。"
+        )
+    if report.commits_truncated:
+        notes.append(
+            f"API が返したコミットは {report.total_commits} 件中 {len(report.commits)} 件だけです。"
+            "残りは比較リンクで確認してください。"
+        )
+    if report.files_truncated:
+        notes.append(
+            f"API が返したファイルは上限の {COMPARE_FILE_LIMIT} 件です。"
+            "それ以降のファイルは検査していません。比較リンクで確認してください。"
+        )
+    if report.unscanned_paths:
+        paths = "、".join(md_code(p) for p in report.unscanned_paths)
+        notes.append(f"差分が返らなかったため、キーワードを検査していないファイル: {paths}")
+    if notes:
+        out += [""] + [f"> 注意: {n}" for n in notes]
+    if report.total_commits == 0:
+        return "\n".join(out + ["", "新しいコミットはありません。やることはありません。", ""])
+
+    out += [
+        "",
+        "## 依存ファイルの変更",
+        "",
+        "このアドオンのルールが前提にしているファイルです。変更があれば、ルールがまだ正しく動くか確認してください。",
+        "",
+    ]
+    if report.dependency_changes:
+        for change in report.dependency_changes:
+            line = f"- {md_code(change.path)}（{change.status}）"
+            if change.previous_path and change.previous_path != change.path:
+                line += f"、旧パス {md_code(change.previous_path)}"
+            out.append(line)
+    else:
+        out.append("変更はありません。")
+
+    out += [
+        "",
+        "## 重なりの可能性（キーワード）",
+        "",
+        "追加された行にキーワードが出てきました。上流がこのアドオンと同じ機能を持ち始めた可能性があります。",
+        "",
+    ]
+    if report.overlap_hits:
+        for keyword in dict.fromkeys(hit.keyword for hit in report.overlap_hits):
+            hits = [hit for hit in report.overlap_hits if hit.keyword == keyword]
+            out.append(f"- {md_code(keyword)}: {len(hits)} 行")
+            for hit in hits[:MAX_HITS_SHOWN_PER_KEYWORD]:
+                out.append(f"  - {md_code(hit.path)}: {md_code(shorten(hit.line))}")
+            if len(hits) > MAX_HITS_SHOWN_PER_KEYWORD:
+                out.append(f"  - ほか {len(hits) - MAX_HITS_SHOWN_PER_KEYWORD} 行")
+    else:
+        out.append("キーワードは見つかりませんでした。")
+
+    out += ["", "## コミット一覧", ""]
+    if report.commits:
+        for c in report.commits[:MAX_COMMITS_SHOWN]:
+            url = f"https://github.com/{report.repo}/commit/{c.sha}"
+            out.append(f"- [`{c.sha[:7]}`]({url}) {md_code(c.title)}（{c.author}、{c.date[:10]}）")
+        if len(report.commits) > MAX_COMMITS_SHOWN:
+            out.append(f"- ほか {len(report.commits) - MAX_COMMITS_SHOWN} 件。比較リンクで確認してください。")
+    else:
+        out.append("新しいコミットはありません。")
+
+    out += [
+        "",
+        "## 次にやること",
+        "",
+        "1. 上の変更を読み、次のどれにするか決めます。",
+        "   - 上流を採用する。上流の機能で足りるなら、このアドオンの該当部分を削除します。",
+        "   - アドオンを直す。依存ファイルの変更でルールが合わなくなったら、`external-seats.md` などを直します。",
+        "   - 無視する。このアドオンに関係のない変更です。",
+        f"2. `upstream-watch.json` の `reviewed` を `{report.head}` に変えて push します。",
+        "",
+    ]
+    return "\n".join(out)
+
+
+def md_code(text: str) -> str:
+    # A code span keeps upstream text inert: no @mentions or cross-repo references in the issue.
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def shorten(line: str) -> str:
+    return line if len(line) <= MAX_LINE_CHARS else line[: MAX_LINE_CHARS - 1] + "…"
+
+
+def gh_api(endpoint: str) -> dict:
+    try:
+        result = subprocess.run(
+            ["gh", "api", endpoint], capture_output=True, text=True, check=False
+        )
+    except FileNotFoundError as error:
+        raise UpstreamCheckError("gh CLI not found on PATH") from error
+    if result.returncode != 0:
+        raise UpstreamCheckError(f"gh api {endpoint} failed: {result.stderr.strip()}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise UpstreamCheckError(f"gh api {endpoint} returned invalid JSON: {error}") from error
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--since", help="base commit SHA (default: reviewed in upstream-watch.json)")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    args = parser.parse_args(argv)
+
+    try:
+        try:
+            raw = json.loads(args.config.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise UpstreamCheckError(f"cannot read {args.config}: {error}") from error
+        config = parse_config(raw)
+        if args.since is not None and not SHA_RE.match(args.since):
+            raise UpstreamCheckError(f"--since must be a commit SHA, got: {args.since!r}")
+        base = args.since or config.reviewed
+
+        # Pin head to a SHA first: the compare payload names no head commit, and its
+        # commit list stops at 250, so the last listed commit is not always the head.
+        try:
+            head = gh_api(f"repos/{config.repo}/commits/{config.branch}")["sha"]
+            payload = gh_api(f"repos/{config.repo}/compare/{base}...{head}")
+            report = parse_compare(payload, config, head)
+        except (KeyError, TypeError, AttributeError, IndexError) as error:
+            raise UpstreamCheckError(f"unexpected compare payload: {error!r}") from error
+    except UpstreamCheckError as error:
+        print(f"upstream_check: {error}", file=sys.stderr)
+        return EXIT_ERROR
+
+    print(render_markdown(report))
+    return exit_code(report)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
