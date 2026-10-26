@@ -96,7 +96,10 @@ def opencode_command(seat):
     args = [opencode_binary(), "run", "--standalone", "--format", "json", "-m", seat.model, "--agent", agent]
     if seat.mode == "write":
         args.append("--auto")
-    return args + ["--", seat.prompt], {"OPENCODE_CONFIG_CONTENT": json.dumps(config)}
+    # opencode run sends the message twice when it follows "--", and reads a message that
+    # starts with "-" as a flag, so a leading newline stands in for "--".
+    prompt = "\n" + seat.prompt if seat.prompt.startswith("-") else seat.prompt
+    return args + [prompt], {"OPENCODE_CONFIG_CONTENT": json.dumps(config)}
 
 
 def read_opencode_events(stdout, seat):
@@ -135,10 +138,12 @@ def run(seat):
     argv, extra_env = command(seat)
     name = f"{seat.runner}:{seat.model}"
     # A new session puts the child and anything it spawns (opencode --standalone starts a
-    # server) in one process group, so a timeout or a stop can kill all of it.
+    # server) in one process group, so a timeout or a stop can kill all of it. OpenCode
+    # takes its project directory from $PWD, not from the real working directory.
+    env = {**os.environ, **extra_env, "PWD": str(seat.workdir.resolve())}
     try:
         proc = subprocess.Popen(
-            argv, cwd=seat.workdir, env={**os.environ, **extra_env}, stdin=subprocess.DEVNULL,
+            argv, cwd=seat.workdir, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, text=True, start_new_session=True,
         )
     except OSError as err:

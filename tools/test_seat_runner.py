@@ -18,6 +18,7 @@ with open(os.environ["FAKE_RECORD"], "w") as f:
         "binary": os.path.basename(sys.argv[0]),
         "argv": sys.argv[1:],
         "cwd": os.getcwd(),
+        "pwd_env": os.environ.get("PWD"),
         "stdin": sys.stdin.read(),
         "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
     }}, f)
@@ -104,9 +105,10 @@ class SeatRunner(unittest.TestCase):
         self.assertEqual(call["binary"], "opencode")
         self.assertEqual(call["argv"], [
             "run", "--standalone", "--format", "json", "-m", "opencode/glm-5.3-flash-free",
-            "--agent", "pstack-write", "--auto", "--", "-starts with a dash\nsecond line",
+            "--agent", "pstack-write", "--auto", "\n-starts with a dash\nsecond line",
         ])
         self.assertEqual(Path(call["cwd"]).resolve(), self.workdir.resolve())
+        self.assertEqual(call["pwd_env"], str(self.workdir.resolve()))
         self.assertEqual(call["stdin"], "")
         agents = json.loads(call["config"])["agent"]
         self.assertEqual(agents["pstack-write"]["permission"],
@@ -124,6 +126,11 @@ class SeatRunner(unittest.TestCase):
         permission = json.loads(call["config"])["agent"]["pstack-readonly"]["permission"]
         for tool in ("edit", "bash", "task", "subagent", "question", "execute", "webfetch", "websearch"):
             self.assertEqual(permission[tool], "deny", tool)
+
+    def test_an_opencode_prompt_that_does_not_start_with_a_dash_is_passed_as_is(self):
+        self.prompt.write_text("# Task\nreview this")
+        self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free", stdout=text_event("ok"))
+        self.assertEqual(self.recorded()["argv"][-1], "# Task\nreview this")
 
     def test_opencode_ignores_effort(self):
         self.run_seat("write", "opencode:opencode/glm-5.3-flash-free", effort="xhigh", stdout=text_event("ok"))
@@ -174,6 +181,7 @@ class SeatRunner(unittest.TestCase):
             "--thinking", "xhigh", "--", "-starts with a dash\nsecond line",
         ])
         self.assertEqual(Path(call["cwd"]).resolve(), self.workdir.resolve())
+        self.assertEqual(call["pwd_env"], str(self.workdir.resolve()))
         self.assertEqual(call["stdin"], "")
         self.assertIsNone(call["config"])
         self.assertFalse((self.workdir / ".seat-events.jsonl").exists())
