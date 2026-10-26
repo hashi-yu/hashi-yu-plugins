@@ -28,13 +28,13 @@ class SessionStartHook(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = ", ".join(f"`{m.strip()}`" for m in DEFAULT_MODELS.split(","))
         self.assertIn(f"after its Claude entries from the sheet: {listed}.", result.stdout)
-        self.assertIn(f"{PLUGIN}/scripts/pi-runner.sh <write|readonly>", result.stdout)
+        self.assertIn(f"{PLUGIN}/scripts/seat_runner.py <write|readonly> <entry>", result.stdout)
         self.assertNotIn("{{", result.stdout)
 
     def test_a_single_configured_model_replaces_the_list(self):
-        result = run_hook(PLUGIN, "opencode-go/kimi-k3")
+        result = run_hook(PLUGIN, "pi:opencode-go/kimi-k3")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("from the sheet: `opencode-go/kimi-k3`.", result.stdout)
+        self.assertIn("from the sheet: `pi:opencode-go/kimi-k3`.", result.stdout)
         self.assertNotIn("grok", result.stdout)
 
     def test_an_empty_or_unset_option_falls_back_to_the_plugin_json_default(self):
@@ -46,10 +46,18 @@ class SessionStartHook(unittest.TestCase):
                 self.assertIn(f"from the sheet: {listed}.", result.stdout)
 
     def test_an_entry_without_a_provider_stops_the_hook(self):
-        result = run_hook(PLUGIN, "opencode-go/grok-4.7, deepseek")
+        result = run_hook(PLUGIN, "pi:opencode-go/grok-4.7, opencode:deepseek")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
-        self.assertIn("deepseek", result.stderr)
+        self.assertIn("opencode:deepseek", result.stderr)
+
+    def test_an_entry_without_a_known_runner_stops_the_hook(self):
+        for bad in ("opencode-go/grok-4.7", "codex:openai/gpt-5", ":opencode/glm-5.3-flash-free"):
+            with self.subTest(entry=bad):
+                result = run_hook(PLUGIN, f"opencode:opencode/glm-5.3-flash-free, {bad}")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(bad, result.stderr)
 
     def test_a_plugin_root_with_shell_and_awk_metacharacters_survives(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -57,7 +65,7 @@ class SessionStartHook(unittest.TestCase):
             shutil.copytree(PLUGIN, root)
             result = run_hook(root, DEFAULT_MODELS)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"{root}/scripts/pi-runner.sh", result.stdout)
+        self.assertIn(f"{root}/scripts/seat_runner.py", result.stdout)
 
 
 if __name__ == "__main__":

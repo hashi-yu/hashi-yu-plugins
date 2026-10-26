@@ -11,9 +11,9 @@ if [ ! -r "$rule" ]; then
   exit 1
 fi
 
-# external_models is a comma-separated list of Pi model IDs. Claude Code exports the
-# option only once the user saves a value, so an unset or empty option falls back
-# to the default declared in plugin.json.
+# external_models is a comma-separated list of runner:provider/model entries. Claude
+# Code exports the option only once the user saves a value, so an unset or empty
+# option falls back to the default declared in plugin.json.
 configured=${CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS:-}
 if [ -z "$configured" ]; then
   configured=$(sed -n 's/^ *"default": "\(.*\)",\{0,1\}$/\1/p' "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")
@@ -24,9 +24,9 @@ if [ -z "$models" ]; then
   echo "session-start.sh: no external models configured and no default in plugin.json" >&2
   exit 1
 fi
-bad=$(printf '%s\n' "$models" | grep -Ev '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || true)
+bad=$(printf '%s\n' "$models" | grep -Ev '^(opencode|pi):[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || true)
 if [ -n "$bad" ]; then
-  printf 'session-start.sh: external_models entries must look like provider/model: %s\n' \
+  printf 'session-start.sh: external_models entries must look like opencode:provider/model or pi:provider/model: %s\n' \
     "$(printf '%s' "$bad" | tr '\n' ' ')" >&2
   exit 1
 fi
@@ -34,7 +34,7 @@ list=$(printf '%s\n' "$models" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g'
 
 # Values go through the environment and are spliced in with index/substr,
 # because awk's -v expands backslashes and sub/gsub expand & in a replacement.
-PI_RUNNER="$CLAUDE_PLUGIN_ROOT/scripts/pi-runner.sh" EXTERNAL_MODELS="$list" awk '
+SEAT_RUNNER="$CLAUDE_PLUGIN_ROOT/scripts/seat_runner.py" EXTERNAL_MODELS="$list" awk '
   function splice(text, key, value,    out, i) {
     out = ""
     while ((i = index(text, key)) > 0) {
@@ -43,5 +43,5 @@ PI_RUNNER="$CLAUDE_PLUGIN_ROOT/scripts/pi-runner.sh" EXTERNAL_MODELS="$list" awk
     }
     return out text
   }
-  { print splice(splice($0, "{{PI_RUNNER}}", ENVIRON["PI_RUNNER"]), "{{EXTERNAL_MODELS}}", ENVIRON["EXTERNAL_MODELS"]) }
+  { print splice(splice($0, "{{SEAT_RUNNER}}", ENVIRON["SEAT_RUNNER"]), "{{EXTERNAL_MODELS}}", ENVIRON["EXTERNAL_MODELS"]) }
 ' < "$rule"

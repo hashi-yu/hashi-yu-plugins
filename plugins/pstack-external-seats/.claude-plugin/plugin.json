@@ -18,8 +18,8 @@
     "external_models": {
       "type": "string",
       "title": "External models",
-      "description": "Comma-separated Pi model IDs (provider/model) that sit on pstack panels as external seats, such as opencode-go/grok-4.7. Run pi --list-models for the IDs. Leave empty for the default list.",
-      "default": "opencode-go/deepseek-v4.1-flash, opencode-go/glm-5.3-flash, opencode-go/grok-4.7"
+      "description": "Comma-separated runner:provider/model entries that sit on pstack panels as external seats. The runner is opencode or pi, such as opencode:opencode/glm-5.3-flash-free or pi:opencode-go/grok-4.7. List the model IDs with opencode models --standalone or pi --list-models. Leave empty for the default list.",
+      "default": "opencode:opencode/deepseek-v4.1-flash-free, opencode:opencode/glm-5.3-flash-free, pi:opencode-go/grok-4.7"
     }
   }
 }
