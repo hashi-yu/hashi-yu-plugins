@@ -1,6 +1,6 @@
 ## External seats on pstack panels
 
-Every pstack panel here gets three external seats after its Claude entries from the sheet: `opencode-go/deepseek-v4-pro`, `opencode-go/grok-4.7`, `opencode-go/kimi-k3`. The `Agent` tool's `model` takes only Claude families, so these seats run on Pi, which is signed in to OpenCode Go, through `{{PI_RUNNER}}`. The sheet and every `Agent` call keep Claude slugs; the external IDs go only to the script.
+Every pstack panel here gets one external seat per model in this list, after its Claude entries from the sheet: {{EXTERNAL_MODELS}}. The `Agent` tool's `model` takes only Claude families, so these seats run on Pi, which is signed in to OpenCode Go, through `{{PI_RUNNER}}`. The sheet and every `Agent` call keep Claude slugs; the external IDs go only to the script.
 
 | Sheet line | Seat mode | How the seats join |
 | --- | --- | --- |

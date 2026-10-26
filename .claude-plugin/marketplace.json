@@ -9,8 +9,8 @@
     {
       "name": "pstack-external-seats",
       "source": "./plugins/pstack-external-seats",
-      "description": "Adds DeepSeek, Grok, and Kimi seats, run on Pi through OpenCode Go, to pstack's arena, architect, and interrogate panels.",
-      "version": "0.1.0"
+      "description": "Adds external model seats, run on Pi, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is three OpenCode Go models.",
+      "version": "0.2.0"
     }
   ]
 }

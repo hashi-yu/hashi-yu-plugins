@@ -1,6 +1,6 @@
 # pstack-external-seats
 
-pstack の arena、architect、interrogate のパネルに Claude 以外のモデルを 3 席足す Claude Code プラグインです。足すモデルは `opencode-go/deepseek-v4-pro`、`opencode-go/grok-4.7`、`opencode-go/kimi-k3` の 3 つです。どれも OpenCode Go にサインインした Pi で動きます。
+pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足す Claude Code プラグインです。足すモデルは設定項目 `external_models` で決まり、既定では OpenCode Go の 3 モデルです（「外部モデルを変える」を参照）。どれも OpenCode Go にサインインした Pi で動きます。
 
 pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude)) には手を入れません。本体は `/plugin update` だけで最新版に追従できます。
 
@@ -37,19 +37,39 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 ## 外部モデルを変える
 
-どのモデルをどのパネルに座らせるかは、`plugins/pstack-external-seats/hooks/external-seats.md` だけで決まります。
+外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、Pi のモデル ID (`provider/model`) をカンマで区切った並びです。モデル 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
 
-1. `external-seats.md` を編集します。モデル ID は Pi に渡す ID (`opencode-go/kimi-k3` など) で書きます。
-2. `plugins/pstack-external-seats/.claude-plugin/plugin.json` と `.claude-plugin/marketplace.json` の `version` を、同じ新しい値に上げます。
-3. 変更をコミットして push します。
-4. マーケットプレイスとプラグインを更新します。
+既定値は次の 3 つです。
+
+- `opencode-go/deepseek-v4.1-flash`
+- `opencode-go/glm-5.3-flash`
+- `opencode-go/grok-4.7`
+
+値を変えるには、Claude Code の `/config` パネルで **External models** の行を編集します。シェルからは次のように変えます。
+
+	```sh
+	echo '{"external_models": "opencode-go/kimi-k3, opencode-go/grok-4.7"}' |
+	  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
+	```
+
+変更は次に始まるセッションから効きます。使えるモデル ID は `pi --list-models` で調べます。値を空にすると、外部の席はなくなります。`provider/model` の形でない値が 1 つでもあると、セッション開始フックがエラーで止まり、ルールは注入されません。
+
+既定値そのものを変えるときは、`plugins/pstack-external-seats/.claude-plugin/plugin.json` の `userConfig.external_models.default` を書き換え、次の「プラグインを更新する」の手順で配ります。
+
+## プラグインを更新する
+
+フック、ルール、スクリプト、既定値のどれかを変えたときの手順です。
+
+1. `plugins/pstack-external-seats/.claude-plugin/plugin.json` と `.claude-plugin/marketplace.json` の `version` を、同じ新しい値に上げます。
+2. 変更をコミットして push します。
+3. マーケットプレイスとプラグインを更新します。
 
 	```sh
 	claude plugin marketplace update hashi-yu-plugins
 	claude plugin update pstack-external-seats@hashi-yu-plugins
 	```
 
-5. Claude Code を再起動します。
+4. Claude Code を再起動します。
 
 ## 上流の変更を見張る
 
