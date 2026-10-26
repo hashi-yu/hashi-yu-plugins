@@ -24,5 +24,12 @@
     "ANTHROPIC_BASE_URL",
     "non-Claude",
     "other provider"
-  ]
+  ],
+  "roles": [
+    "arena runners",
+    "arena cross-judge pool",
+    "architect runners",
+    "interrogate reviewers"
+  ],
+  "roles_file": "plugins/pstack/models.json"
 }

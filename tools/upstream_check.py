@@ -6,6 +6,7 @@ three), 2 on any error (message on stderr).
 """
 
 import argparse
+import base64
 import json
 import re
 import subprocess
@@ -25,13 +26,25 @@ MAX_COMMITS_SHOWN = 50
 MAX_HITS_SHOWN_PER_KEYWORD = 5
 MAX_LINE_CHARS = 160
 
-CONFIG_KEYS = {"repo", "branch", "reviewed", "dependencies", "overlap_keywords"}
+CONFIG_KEYS = {
+    "repo",
+    "branch",
+    "reviewed",
+    "dependencies",
+    "overlap_keywords",
+    "roles",
+    "roles_file",
+}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 class UpstreamCheckError(Exception):
+    pass
+
+
+class NotFoundError(UpstreamCheckError):
     pass
 
 
@@ -45,6 +58,7 @@ class Result(IntEnum):
 
 class Reason(Enum):
     OVERLAP = "重なりの可能性"
+    BROKEN_DEPENDENCY = "依存の破損"
     INCOMPLETE_SCAN = "未検査の差分"
 
 
@@ -55,6 +69,27 @@ class WatchConfig:
     reviewed: str
     dependencies: tuple[str, ...]
     overlap_keywords: tuple[str, ...]
+    roles: tuple[str, ...]
+    roles_file: str
+
+
+@dataclass(frozen=True)
+class RolesFound:
+    missing: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RolesFileMissing:
+    path: str
+
+
+@dataclass(frozen=True)
+class RolesFileUnparsable:
+    path: str
+    error: str
+
+
+RoleCheck = RolesFound | RolesFileMissing | RolesFileUnparsable
 
 
 @dataclass(frozen=True)
@@ -92,6 +127,7 @@ class Report:
     overlap_hits: tuple[OverlapHit, ...]
     unscanned_paths: tuple[str, ...]
     files_truncated: bool
+    roles: RoleCheck
 
     @property
     def commits_truncated(self) -> bool:
@@ -100,6 +136,10 @@ class Report:
     @property
     def scan_incomplete(self) -> bool:
         return self.commits_truncated or self.files_truncated or bool(self.unscanned_paths)
+
+    @property
+    def roles_broken(self) -> bool:
+        return not isinstance(self.roles, RolesFound) or bool(self.roles.missing)
 
 
 def parse_config(raw: object) -> WatchConfig:
@@ -118,7 +158,9 @@ def parse_config(raw: object) -> WatchConfig:
         raise UpstreamCheckError("upstream-watch.json: branch must be a non-empty string")
     if not isinstance(raw["reviewed"], str) or not FULL_SHA_RE.match(raw["reviewed"]):
         raise UpstreamCheckError("upstream-watch.json: reviewed must be a full 40-character SHA")
-    for key in ("dependencies", "overlap_keywords"):
+    if not isinstance(raw["roles_file"], str) or not raw["roles_file"]:
+        raise UpstreamCheckError("upstream-watch.json: roles_file must be a non-empty string")
+    for key in ("dependencies", "overlap_keywords", "roles"):
         value = raw[key]
         if not isinstance(value, list) or not value or not all(
             isinstance(item, str) and item for item in value
@@ -132,10 +174,24 @@ def parse_config(raw: object) -> WatchConfig:
         reviewed=raw["reviewed"],
         dependencies=tuple(raw["dependencies"]),
         overlap_keywords=tuple(raw["overlap_keywords"]),
+        roles=tuple(raw["roles"]),
+        roles_file=raw["roles_file"],
     )
 
 
-def parse_compare(payload: dict, config: WatchConfig, head: str) -> Report:
+def check_roles(contents: object | None, config: WatchConfig) -> RoleCheck:
+    """Read a contents-API payload for roles_file; None means the file is gone upstream."""
+    if contents is None:
+        return RolesFileMissing(config.roles_file)
+    try:
+        data = json.loads(base64.b64decode(contents["content"]))
+        upstream_roles = {entry["role"] for entry in data["roles"]}
+    except (KeyError, TypeError, ValueError) as error:
+        return RolesFileUnparsable(config.roles_file, repr(error))
+    return RolesFound(tuple(role for role in config.roles if role not in upstream_roles))
+
+
+def parse_compare(payload: dict, config: WatchConfig, head: str, roles: RoleCheck) -> Report:
     commits = tuple(
         Commit(
             sha=c["sha"],
@@ -180,6 +236,7 @@ def parse_compare(payload: dict, config: WatchConfig, head: str) -> Report:
         overlap_hits=tuple(dict.fromkeys(overlap_hits)),
         unscanned_paths=tuple(unscanned),
         files_truncated=len(files) >= COMPARE_FILE_LIMIT,
+        roles=roles,
     )
 
 
@@ -195,6 +252,7 @@ def signal_reasons(report: Report) -> tuple[Reason, ...]:
     """Dependency changes are context for the owner and never a reason on their own."""
     checks = {
         Reason.OVERLAP: bool(report.overlap_hits),
+        Reason.BROKEN_DEPENDENCY: report.roles_broken,
         Reason.INCOMPLETE_SCAN: report.scan_incomplete,
     }
     return tuple(reason for reason, hit in checks.items() if hit)
@@ -282,6 +340,23 @@ def render_markdown(report: Report) -> str:
     else:
         out.append("キーワードは見つかりませんでした。")
 
+    out += [
+        "",
+        "## 依存の破損（ロール）",
+        "",
+        "このアドオンのルールが外部の席を足すロールです。上流の先頭のロール一覧と照らし合わせました。",
+        "",
+    ]
+    match report.roles:
+        case RolesFileMissing(path):
+            out.append(f"{md_code(path)} が上流にありません。")
+        case RolesFileUnparsable(path, error):
+            out.append(f"{md_code(path)} を読めませんでした（{md_code(error)}）。")
+        case RolesFound(missing) if missing:
+            out += [f"- {md_code(role)} が上流のロール一覧にありません。" for role in missing]
+        case RolesFound():
+            out.append("すべてのロールが上流にあります。")
+
     out += ["", "## コミット一覧", ""]
     if report.commits:
         for c in report.commits[:MAX_COMMITS_SHOWN]:
@@ -329,7 +404,8 @@ def gh_api(endpoint: str) -> dict:
     except FileNotFoundError as error:
         raise UpstreamCheckError("gh CLI not found on PATH") from error
     if result.returncode != 0:
-        raise UpstreamCheckError(f"gh api {endpoint} failed: {result.stderr.strip()}")
+        error = NotFoundError if "(HTTP 404)" in result.stderr else UpstreamCheckError
+        raise error(f"gh api {endpoint} failed: {result.stderr.strip()}")
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError as error:
@@ -357,7 +433,11 @@ def main(argv: list[str] | None = None) -> int:
         try:
             head = gh_api(f"repos/{config.repo}/commits/{config.branch}")["sha"]
             payload = gh_api(f"repos/{config.repo}/compare/{base}...{head}")
-            report = parse_compare(payload, config, head)
+            try:
+                contents = gh_api(f"repos/{config.repo}/contents/{config.roles_file}?ref={head}")
+            except NotFoundError:
+                contents = None
+            report = parse_compare(payload, config, head, check_roles(contents, config))
         except (KeyError, TypeError, AttributeError, IndexError) as error:
             raise UpstreamCheckError(f"unexpected compare payload: {error!r}") from error
     except UpstreamCheckError as error:

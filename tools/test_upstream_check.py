@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 
@@ -13,8 +14,18 @@ CONFIG = uc.parse_config(
         "reviewed": BASE,
         "dependencies": ["plugins/pstack/skills/arena/", "plugins/pstack/models.json"],
         "overlap_keywords": ["opencode", "External Model"],
+        "roles": ["arena runners", "interrogate reviewers"],
+        "roles_file": "plugins/pstack/models.json",
     }
 )
+
+
+def roles_contents(*names):
+    data = {"tiers": {}, "roles": [{"role": name, "models": "judge"} for name in names]}
+    return {"type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+
+
+ALL_ROLES = uc.check_roles(roles_contents("feature, refactoring", "arena runners", "interrogate reviewers"), CONFIG)
 
 
 def commit(sha, message):
@@ -40,8 +51,8 @@ def file_change(filename, patch, status="modified", **extra):
     return {"filename": filename, "status": status, "patch": patch, "changes": 1, **extra}
 
 
-def render(payload):
-    report = uc.parse_compare(payload, CONFIG, HEAD)
+def render(payload, roles=ALL_ROLES):
+    report = uc.parse_compare(payload, CONFIG, HEAD, roles)
     return report, uc.render_markdown(report)
 
 
@@ -67,6 +78,7 @@ class UpstreamCheckTest(unittest.TestCase):
         self.assertEqual(uc.classify(report), uc.Result.QUIET)
         self.assertEqual(uc.Result.QUIET, 11)
         self.assertIn("判定: 確認不要", md)
+        self.assertIn("すべてのロールが上流にあります。", section(md, "依存の破損（ロール）"))
         self.assertTrue(md.startswith(f"# pstack upstream: {BASE[:7]}...{HEAD[:7]}\n"))
         self.assertIn(f"https://github.com/owner/upstream/compare/{BASE}...{HEAD}", md)
 
@@ -105,11 +117,11 @@ class UpstreamCheckTest(unittest.TestCase):
         with open(uc.DEFAULT_CONFIG, encoding="utf-8") as f:
             config = uc.parse_config(json.load(f))
         runtime = compare_payload([file_change("docs/runtimes.md", "@@ -0,0 +1 @@\n+pstack runs on OpenCode too")])
-        report = uc.parse_compare(runtime, config, HEAD)
+        report = uc.parse_compare(runtime, config, HEAD, ALL_ROLES)
         self.assertEqual(report.overlap_hits, ())
         self.assertEqual(uc.classify(report), uc.Result.QUIET)
         seats = compare_payload([file_change("docs/seats.md", "@@ -0,0 +1 @@\n+add opencode-go/qwen-9 seats")])
-        hits = uc.parse_compare(seats, config, HEAD).overlap_hits
+        hits = uc.parse_compare(seats, config, HEAD, ALL_ROLES).overlap_hits
         self.assertEqual([hit.keyword for hit in hits], ["opencode-go"])
 
     def test_keyword_on_removed_or_context_line_is_not_a_hit(self):
@@ -153,6 +165,31 @@ class UpstreamCheckTest(unittest.TestCase):
         report, _ = render(compare_payload(plain))
         self.assertEqual(uc.classify(report), uc.Result.QUIET)
 
+    def test_role_missing_upstream_is_a_signal(self):
+        roles = uc.check_roles(roles_contents("arena runners", "interrogate critics"), CONFIG)
+        report, md = render(compare_payload([]), roles)
+        self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
+        self.assertIn("判定: 要確認（依存の破損）", md)
+        broken = section(md, "依存の破損（ロール）")
+        self.assertIn("`interrogate reviewers` が上流のロール一覧にありません。", broken)
+        self.assertNotIn("arena runners", broken)
+
+    def test_missing_or_unreadable_roles_file_is_a_signal(self):
+        cases = {
+            "が上流にありません。": None,
+            "を読めませんでした": {"content": base64.b64encode(b"{not json").decode()},
+            "を読めませんでした（": [{"name": "models.json"}],
+        }
+        for note, contents in cases.items():
+            with self.subTest(note=note):
+                report, md = render(compare_payload([]), uc.check_roles(contents, CONFIG))
+                self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
+                self.assertIn(f"`plugins/pstack/models.json` {note}", md)
+
+    def test_roles_do_not_matter_without_new_commits(self):
+        report, _ = render(compare_payload([], commits=[], status="identical"), uc.check_roles(None, CONFIG))
+        self.assertEqual(uc.classify(report), uc.Result.UP_TO_DATE)
+
     def test_upstream_text_cannot_mention_users(self):
         _, md = render(compare_payload([], commits=[commit(HEAD, "Thanks @someone, see `x`")]))
         self.assertIn("`` Thanks @someone, see `x` ``", section(md, "コミット一覧"))
@@ -164,11 +201,15 @@ class UpstreamCheckTest(unittest.TestCase):
             "reviewed": BASE,
             "dependencies": ["a/"],
             "overlap_keywords": ["k"],
+            "roles": ["r"],
+            "roles_file": "m.json",
         }
         with self.assertRaises(uc.UpstreamCheckError):
             uc.parse_config({**good, "extra": 1})
         with self.assertRaises(uc.UpstreamCheckError):
             uc.parse_config({**good, "reviewed": "abc1234"})
+        with self.assertRaises(uc.UpstreamCheckError):
+            uc.parse_config({**good, "roles": []})
 
 
 if __name__ == "__main__":
