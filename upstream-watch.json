@@ -1,7 +1,7 @@
 {
   "repo": "michael-denyer/pstack-claude",
   "branch": "main",
-  "reviewed": "963781d11834918bf0951202d721c2e144777a70",
+  "reviewed": "356c6e0f978df729eb16f227d795f34d221c5aad",
   "dependencies": [
     "plugins/pstack/skills/arena/",
     "plugins/pstack/skills/architect/",
