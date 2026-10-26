@@ -1,6 +1,6 @@
 # pstack-external-seats
 
-pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足す Claude Code プラグインです。足すモデルは設定項目 `external_models` で決まり、既定では OpenCode Go の 3 モデルです（「外部モデルを変える」を参照）。どれも OpenCode Go にサインインした Pi で動きます。
+pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足す Claude Code プラグインです。足すモデルは設定項目 `external_models` で決まります（「外部モデルを変える」を参照）。各席は、OpenCode と Pi のうち設定で選んだほうで動きます。既定では、OpenCode で動く無料モデル 2 つと、Pi で動く OpenCode Go のモデル 1 つです。
 
 pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude)) には手を入れません。本体は `/plugin update` だけで最新版に追従できます。
 
@@ -8,14 +8,16 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 セッションの開始時と再開時、`/clear` の後、コンパクションの後に、SessionStart フックが `plugins/pstack-external-seats/hooks/external-seats.md` を出力します。Claude Code はフックの出力をセッションのコンテキストに入れます。pstack も同じ方法で poteto-mode の指示を入れています。
 
-`external-seats.md` の中の `{{PI_RUNNER}}` は、フックが出力するときに `scripts/pi-runner.sh` の絶対パスに置き換わります。`pi-runner.sh` は 1 席分のモデルを Pi で実行するスクリプトです。
+`external-seats.md` の中の `{{SEAT_RUNNER}}` は、フックが出力するときに `scripts/seat_runner.py` の絶対パスに置き換わります。`seat_runner.py` は 1 席分のモデルを OpenCode か Pi で実行するスクリプトです。席の最後の応答を標準出力に書き、成功すると 0、失敗すると 0 以外の終了コードで終わります。
 
 このプラグインを有効にしたプロジェクトでは、どのプロジェクトでもルールが入ります。ユーザースコープでインストールすると、すべてのプロジェクトが対象になります。
 
 ## 前提
 
 - pstack プラグインがインストールされていること。このプラグインは pstack のパネルに席を足すだけで、単体では何もしません。
-- `pi` コマンドが `PATH` にあり、OpenCode Go にサインインしていること。
+- `python3` が `PATH` にあること。`seat_runner.py` は Python 3 の標準ライブラリだけを使います。
+- `opencode:` の席を使うなら、OpenCode v2 がインストールされていること。`seat_runner.py` は、環境変数 `OPENCODE_BIN`、`PATH`、`~/.opencode/bin/opencode` の順に `opencode` を探します。
+- `pi:` の席を使うなら、`pi` コマンドが `PATH` にあり、席のモデルのプロバイダーにサインインしていること。既定値の `pi:` の席は OpenCode Go を使います。
 
 ## インストールする
 
@@ -37,26 +39,76 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 1 つのプロジェクトだけで使うときは、手順 1 と 2 のコマンドに `--scope project` を付けて、そのプロジェクトのディレクトリで実行します。
 
-プロジェクトの `CLAUDE.md` に `## External seats on pstack panels` の節がある場合は、その節と `.claude/scripts/pi-runner.sh` を削除してください。残すと同じルールが 2 回入り、それぞれ別の `pi-runner.sh` を指します。
+プロジェクトの `CLAUDE.md` に `## External seats on pstack panels` の節がある場合は、その節と、その節が使う `.claude/scripts/pi-runner.sh` を削除してください。節を残すと、古いルールとこのプラグインのルールが両方入ります。
 
 ## 外部モデルを変える
 
-外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、Pi のモデル ID (`provider/model`) をカンマで区切った並びです。モデル 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
+外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、`runner:provider/model` の形のエントリをカンマで区切った並びです。エントリ 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
+
+エントリの前半の `runner` は、その席を動かすクライアントです。
+
+| `runner` | クライアント | `provider/model` の調べ方 | 例 |
+| --- | --- | --- | --- |
+| `opencode` | OpenCode v2 | `opencode models --standalone` | `opencode:opencode/glm-5.3-flash-free` |
+| `pi` | Pi | `pi --list-models` | `pi:opencode-go/grok-4.7` |
 
 既定値は次の 3 つです。
 
-- `opencode-go/deepseek-v4.1-flash`
-- `opencode-go/glm-5.3-flash`
-- `opencode-go/grok-4.7`
+- `opencode:opencode/deepseek-v4.1-flash-free`
+- `opencode:opencode/glm-5.3-flash-free`
+- `pi:opencode-go/grok-4.7`
+
+`opencode/` で始まる 2 つは OpenCode Zen の無料モデルです。[OpenCode Zen のドキュメント](https://opencode.ai/docs/zen/)によると、無料モデルは期間限定で無料です。また、無料のチャットモデルは OpenCode のクライアントからしか使えません。そのため、この 2 つは `pi:` ではなく `opencode:` の席で動かします。無料の期間が終わったら、既定値か設定値を別のモデルに変えてください。
 
 値を変えるには、Claude Code の `/config` パネルで **External models** の行を編集します。シェルからは次のように変えます。
 
 	```sh
-	echo '{"external_models": "opencode-go/kimi-k3, opencode-go/grok-4.7"}' |
+	echo '{"external_models": "opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3"}' |
 	  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
 	```
 
-変更は次に始まるセッションから効きます。使えるモデル ID は `pi --list-models` で調べます。値を空にすると既定値に戻ります。`provider/model` の形でない値が 1 つでもあると、セッション開始フックがエラーで止まり、ルールは注入されません。
+変更は次に始まるセッションから効きます。値を空にすると既定値に戻ります。`opencode:` か `pi:` で始まらないエントリと、`provider/model` の形でないエントリは、1 つでもあるとセッション開始フックがエラーで止まります。そのときルールは注入されません。エラーメッセージには、その不正なエントリが入ります。
+
+## 席の動き方
+
+`opencode:` の席と `pi:` の席では、次の点が違います。
+
+| 項目 | `opencode:` の席 | `pi:` の席 |
+| --- | --- | --- |
+| 実行するコマンド | `opencode run --standalone --format json`。席ごとに専用のサーバーを起動するので、手元で使っている OpenCode のセッションには触りません。 | `pi -p --no-session --no-context-files` |
+| `readonly` の席が使えるツール | `read`、`glob`、`grep`、`skill` | `read`、`grep`、`find`、`ls` |
+| 推論の強さ (`<effort>`) | 無視します。OpenCode のモデルごとの推論の段階名を確かめていないためです。 | `--thinking` に渡します。`session` のときは渡しません。 |
+| 進み具合のログ | 作業ディレクトリの `.seat-events.jsonl` | なし |
+
+どちらの席も、標準入力は空です。`write` の席は許可の確認なしで動くので、席ごとに専用の worktree か出力ディレクトリを渡します。
+
+### 進み具合を見る
+
+`opencode:` の席は、OpenCode が出すイベントを 1 行 1 つの JSON で、作業ディレクトリの `.seat-events.jsonl` に届いた順に書きます。席が動いている間にこのファイルを読めば、どのツールを使ったかなど、席の進み具合がわかります。ファイルは席を起動するたびに空から書き直します。
+
+```sh
+tail -f <workdir>/.seat-events.jsonl
+```
+
+`.seat-events.jsonl` はログです。席の成果物ではないので、取り込みやコミットに含めないでください。
+
+### 時間切れ
+
+席は既定で 1800 秒 (30 分) を過ぎると止まります。`seat_runner.py` は子プロセスのプロセスグループ全体を終了させ、標準エラー出力にメッセージを書き、終了コード 124 で終わります。上限を変えるときは、環境変数 `SEAT_TIMEOUT` に秒数を入れます。
+
+```sh
+SEAT_TIMEOUT=600 <seat_runner.py のパス> readonly opencode:opencode/glm-5.3-flash-free <workdir> <prompt-file> session
+```
+
+### 終了コード
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 席が最後の応答を返しました。応答は標準出力にあります。 |
+| 124 | 時間切れで止めました。 |
+| 2 | 引数が不正です。エントリの形が違う、作業ディレクトリがない、`opencode` が見つからない、などです。 |
+| 127 | `pi` コマンドが見つからないなど、クライアントを起動できませんでした。 |
+| そのほかの 0 以外 | 席が失敗しました。OpenCode の `error` イベントがあった、応答が空だった、またはクライアントが 0 以外で終わった場合です。 |
 
 外部の席をしばらく止めるときは、プラグインを無効にします。
 
@@ -134,7 +186,7 @@ python3 tools/upstream_check.py
 1. issue の「判定」に書かれた理由と、その理由の節を読みます。上流の差分も確認します。
 2. 次のどれにするか決めます。
 	- 上流を採用する。上流の機能で足りるなら、このアドオンの該当部分を削除します。
-	- アドオンを直す。上流の変更でルールが合わなくなったら、`external-seats.md` か `pi-runner.sh` を直します。この場合は「外部モデルを変える」と同じ手順でバージョンを上げます。
+	- アドオンを直す。上流の変更でルールが合わなくなったら、`external-seats.md` か `seat_runner.py` を直します。この場合は「外部モデルを変える」と同じ手順でバージョンを上げます。
 	- 無視する。このアドオンに関係のない変更です。
 3. リポジトリのルートで次を実行します。
 
