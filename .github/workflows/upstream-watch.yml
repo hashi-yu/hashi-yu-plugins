@@ -11,7 +11,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
   issues: write
 
 # One writer at a time, so a scheduled run and a manual run cannot both create the issue.
@@ -33,24 +33,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SINCE: ${{ inputs.since }}
+        # A manual range is an inspection, not a review, so it never moves the base.
+        # The scheduled run advances in the same process that classified, so the
+        # head it writes is the head it checked.
         run: |
           set +e
           if [ -n "$SINCE" ]; then
             python3 tools/upstream_check.py --since "$SINCE" > report.md
           else
-            python3 tools/upstream_check.py > report.md
+            python3 tools/upstream_check.py --advance-if-quiet > report.md
           fi
           code=$?
           set -e
           cat report.md
           case "$code" in
-            0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
-            10) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            0) echo "result=up-to-date" >> "$GITHUB_OUTPUT" ;;
+            10) echo "result=signal" >> "$GITHUB_OUTPUT" ;;
+            11) echo "result=quiet" >> "$GITHUB_OUTPUT" ;;
             *) echo "upstream_check.py exited with $code" >&2; exit 1 ;;
           esac
 
+      - name: Commit the advanced base
+        if: steps.check.outputs.result == 'quiet' && !inputs.since && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          short=$(jq -r '.reviewed[0:7]' upstream-watch.json)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Advance the upstream watch base to $short" -- upstream-watch.json
+          git push origin HEAD:main
+
       - name: Open or update the upstream-watch issue
-        if: steps.check.outputs.changed == 'true'
+        if: steps.check.outputs.result == 'signal'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
