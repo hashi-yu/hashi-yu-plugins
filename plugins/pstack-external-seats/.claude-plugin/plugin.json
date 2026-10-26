@@ -1,6 +1,6 @@
 {
   "name": "pstack-external-seats",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Adds external model seats, run on Pi, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is three OpenCode Go models.",
   "author": {
     "name": "hashi-yu",
@@ -18,7 +18,7 @@
     "external_models": {
       "type": "string",
       "title": "External models",
-      "description": "Comma-separated Pi model IDs (provider/model) that sit on pstack panels as external seats, such as opencode-go/grok-4.7. Run pi --list-models for the IDs. Leave empty to turn the seats off.",
+      "description": "Comma-separated Pi model IDs (provider/model) that sit on pstack panels as external seats, such as opencode-go/grok-4.7. Run pi --list-models for the IDs. Leave empty for the default list.",
       "default": "opencode-go/deepseek-v4.1-flash, opencode-go/glm-5.3-flash, opencode-go/grok-4.7"
     }
   }

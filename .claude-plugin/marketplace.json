@@ -10,7 +10,7 @@
       "name": "pstack-external-seats",
       "source": "./plugins/pstack-external-seats",
       "description": "Adds external model seats, run on Pi, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is three OpenCode Go models.",
-      "version": "0.2.0"
+      "version": "0.2.1"
     }
   ]
 }

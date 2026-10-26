@@ -37,11 +37,13 @@ class SessionStartHook(unittest.TestCase):
         self.assertIn("from the sheet: `opencode-go/kimi-k3`.", result.stdout)
         self.assertNotIn("grok", result.stdout)
 
-    def test_an_empty_or_unset_option_injects_nothing(self):
-        for models in ("", " , ", None):
+    def test_an_empty_or_unset_option_falls_back_to_the_plugin_json_default(self):
+        listed = ", ".join(f"`{m.strip()}`" for m in DEFAULT_MODELS.split(","))
+        for models in ("", None):
             with self.subTest(models=models):
                 result = run_hook(PLUGIN, models)
-                self.assertEqual((result.returncode, result.stdout), (0, ""))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"from the sheet: {listed}.", result.stdout)
 
     def test_an_entry_without_a_provider_stops_the_hook(self):
         result = run_hook(PLUGIN, "opencode-go/grok-4.7, deepseek")

@@ -11,10 +11,19 @@ if [ ! -r "$rule" ]; then
   exit 1
 fi
 
-# external_models is a comma-separated list of Pi model IDs. Empty turns the seats off.
-models=$(printf '%s' "${CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS:-}" | tr ',' '\n' |
+# external_models is a comma-separated list of Pi model IDs. Claude Code exports the
+# option only once the user saves a value, so an unset or empty option falls back
+# to the default declared in plugin.json.
+configured=${CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS:-}
+if [ -z "$configured" ]; then
+  configured=$(sed -n 's/^ *"default": "\(.*\)",\{0,1\}$/\1/p' "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")
+fi
+models=$(printf '%s' "$configured" | tr ',' '\n' |
   sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true)
-[ -n "$models" ] || exit 0
+if [ -z "$models" ]; then
+  echo "session-start.sh: no external models configured and no default in plugin.json" >&2
+  exit 1
+fi
 bad=$(printf '%s\n' "$models" | grep -Ev '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || true)
 if [ -n "$bad" ]; then
   printf 'session-start.sh: external_models entries must look like provider/model: %s\n' \

@@ -52,7 +52,13 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 	  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
 	```
 
-変更は次に始まるセッションから効きます。使えるモデル ID は `pi --list-models` で調べます。値を空にすると、外部の席はなくなります。`provider/model` の形でない値が 1 つでもあると、セッション開始フックがエラーで止まり、ルールは注入されません。
+変更は次に始まるセッションから効きます。使えるモデル ID は `pi --list-models` で調べます。値を空にすると既定値に戻ります。`provider/model` の形でない値が 1 つでもあると、セッション開始フックがエラーで止まり、ルールは注入されません。
+
+外部の席をしばらく止めるときは、プラグインを無効にします。
+
+	```sh
+	claude plugin disable pstack-external-seats@hashi-yu-plugins --scope project
+	```
 
 既定値そのものを変えるときは、`plugins/pstack-external-seats/.claude-plugin/plugin.json` の `userConfig.external_models.default` を書き換え、次の「プラグインを更新する」の手順で配ります。
 
