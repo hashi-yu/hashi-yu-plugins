@@ -1,6 +1,6 @@
 # Write the pstack todo record so /track can draw it
 
-The pstack-track plugin adds `/track`, a pane that draws the pstack todo checklist at `.audit/<task-slug>.todo.md`, and a line under the prompt that names the task and its stage. Follow this format only when this session keeps that checklist. The pane focuses on the most recently changed record that still has an unticked step or an open task.
+The pstack-track plugin adds `/track`, a pane that draws the pstack todo checklist at `.audit/<task-slug>.todo.md`, and a line under the prompt that names the task and its stage. Follow this format only when this session keeps that checklist. The pane focuses on the most recently changed record that has no `中止:` line and still has an unticked step or an open task.
 
 ## Write the heading and header lines
 
@@ -55,3 +55,13 @@ When the owner asks for a correction:
 1. Write the owner's words as a note on the finished `Operator:` task, after `あなた: `.
 2. Open the next round with `### 第 N 回 HH:MM` at the current time, with its own `依頼:` and `目的:`.
 3. Untick the steps from the build step on: step 3 in Prototype, step 4 in Feature, and step 3 in Bug fix. The stage rail moves back to the build step.
+
+## Write `中止:` when the owner stops the task
+
+When the owner stops the task, or changes direction and drops it, write a `中止:` line with the reason among the header lines, after `決めたこと:`:
+
+```markdown
+中止: README の手順に切り替えた (readme-setup)
+```
+
+Leave the unfinished steps and tasks unticked. Do not tick them or add `skip:` lines to close the record. The pane then marks the task `✕ 中止` in its list of tasks and never picks it as the current task.

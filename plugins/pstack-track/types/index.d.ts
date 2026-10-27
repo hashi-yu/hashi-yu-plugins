@@ -13,6 +13,7 @@ export type Track = {
   steps: Step[]
   rounds: Round[]
   mtimeMs: number
+  cancelled: string | null
 }
 export type StageMark = { key: string; since: number; exact: boolean }
 export type Pick = { file: string; round: number; task: number }

@@ -68,6 +68,10 @@ const NO_ROUNDS = `# 外部モデルを選択式にできるかの調査 (Invest
 - [ ] 各クライアントのモデル一覧を数える
 `
 
+const STOPPED = '中止: README の手順に切り替えた (readme-setup)'
+const STOPPED_NO_ROUNDS = NO_ROUNDS.replace('開始: 2026-10-27 09:44', `開始: 2026-10-27 09:44\n${STOPPED}`)
+const STOPPED_TWO_ROUNDS = TWO_ROUNDS.replace('決めたこと: 文章でなく図で示す · 全部日本語', `決めたこと: 文章でなく図で示す · 全部日本語\n${STOPPED}`)
+
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
   mock.clock(on)
@@ -205,6 +209,33 @@ test('a round that opens past midnight starts its time bar after the round befor
     const barAt = async (key: string) => (await ui.find({ key }))?.text.indexOf('█') ?? -1
     expect(await barAt('round-1')).toBeGreaterThan(0)
     expect(await barAt('round-2')).toBeGreaterThan(await barAt('round-1'))
+    await ui.unmount()
+  }
+})
+
+test('a stopped record with steps and tasks left is not the current task and reads ✕ 中止 with a struck title, on terminal and desktop', async ($, on) => {
+  const { status } = world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
+  await openTrack($)
+  expect(status.at(-1)).toBe('pstack ✔ 進行中のタスクはありません · ⏸ あなたの番')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /進行中のタスクはありません/)).toBe('✔ 進行中のタスクはありません')
+    expect(await shown(ui, /^ {2}\S 09:44 {2}外部モデル/)).toMatch(/^ {2}✕ 09:44 {2}外部モデルを選択式にできるかの調査 +調査 +中止$/)
+    const title = await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ })
+    expect(title?.props.strikethrough).toBe(true)
+    await ui.unmount()
+  }
+})
+
+test('a stopped record with an open Operator task reads 中止, not 判断待ち, and is left out of the status line count, on terminal and desktop', async ($, on) => {
+  const { status } = world(on, { 'picker.todo.md': NO_ROUNDS, 'track.todo.md': STOPPED_TWO_ROUNDS })
+  await openTrack($)
+  expect(status.at(-1)).toBe('▶ 外部モデルを選択式にできるかの調査 · 調査 3/4 段階目 回答 · ⏸ あなたの番')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const row = await shown(ui, /^ {2}\S 12:02 {2}作業の見える化/)
+    expect(row).toMatch(/ 中止$/)
+    expect(row).not.toContain('判断待ち')
     await ui.unmount()
   }
 })

@@ -81,7 +81,7 @@ const SPACINGS: readonly { id: Spacing; name: string }[] = [
   { id: 'none', name: '詰める' },
 ]
 
-const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { shape: 'tracks-6' })
+const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { shape: 'tracks-7' })
 const stages = atom({ plugin: 'pstack-track', key: 'stages' } as const, {}, { shape: 'stages-2' })
 const pick = atom({ plugin: 'pstack-track', key: 'pick' } as const, NO_PICK, { shape: 'pick-1' })
 const spacingAtom = atom({ plugin: 'pstack-track', key: 'spacing' } as const, 'blank' as Spacing, { shape: 'spacing-1' })
@@ -159,7 +159,8 @@ const cursorOf = (track: Track) => track.steps.findIndex(step => step.state === 
 const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
 const openOf = (tasks: Task[]) => tasks.filter(task => !task.done)
 const waitingOf = (tasks: Task[]) => tasks.filter(task => task.ask && !task.done)
-const isActive = (track: Track) => cursorOf(track) >= 0 || openOf(tasksOf(track)).length > 0
+const isActive = (track: Track) =>
+  track.cancelled === null && (cursorOf(track) >= 0 || openOf(tasksOf(track)).length > 0)
 const stageOf = (track: Track) => `${cursorOf(track) + 1}/${track.steps.length} 段階目`
 const roundOf = (track: Track) => (track.rounds.length > 1 ? `第 ${track.rounds.length} 回 ` : '')
 const stageKey = (track: Track) => `${track.rounds.length}:${cursorOf(track)}`
@@ -176,8 +177,8 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
   const title = heading.slice(2).replace(/\s*\([^()]*playbook[^()]*\)\s*$/, '')
   const bodyAt = lines.findIndex(line => line.startsWith('## '))
   const header = bodyAt < 0 ? lines : lines.slice(0, bodyAt)
-  const field = (name: string) => header.find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim() ?? ''
-  const startField = field('開始')
+  const field = (name: string) => header.find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim()
+  const startField = field('開始') ?? ''
   const started = Date.parse(startField.replace(' ', 'T'))
   const day = startField.split(' ')[0] ?? ''
   const steps: { checked: boolean; skipped: boolean }[] = []
@@ -240,9 +241,9 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
   return {
     file,
     title,
-    request: field('依頼'),
-    purpose: field('目的'),
-    decisions: field('決めたこと')
+    request: field('依頼') ?? '',
+    purpose: field('目的') ?? '',
+    decisions: (field('決めたこと') ?? '')
       .split('·')
       .map(one => one.trim())
       .filter(one => one !== ''),
@@ -251,6 +252,7 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
     steps: parsed,
     rounds,
     mtimeMs,
+    cancelled: field('中止') ?? null,
   }
 }
 
@@ -568,16 +570,21 @@ export const register: Register = on => {
       const [glyph, color, note] =
         track === focus
           ? ['▶', 'suggestion', 'いまここ']
-          : asks > 0
-            ? ['⏸', 'warning', `判断待ち ${asks}`]
-            : isActive(track)
-              ? ['▷', 'subtle', '途中']
-              : ['✔', 'success', '']
+          : track.cancelled !== null
+            ? ['✕', 'inactive', '中止']
+            : asks > 0
+              ? ['⏸', 'warning', `判断待ち ${asks}`]
+              : isActive(track)
+                ? ['▷', 'subtle', '途中']
+                : ['✔', 'success', '']
+      // The padding stays outside the struck run, so the strike ends at the title's last character.
+      const title = clip(track.title, titleCols)
       return (
         <Text>
           <Text color={color}>{`  ${glyph} `}</Text>
           <Text dimColor>{`${hhmm(track.startedAt)}  `}</Text>
-          <Text bold={track === focus}>{pad(clip(track.title, titleCols), titleCols)}</Text>
+          <Text bold={track === focus} strikethrough={track.cancelled !== null}>{title}</Text>
+          {' '.repeat(titleCols - cols(title))}
           <Text dimColor>{`  ${pad(playbookName(track.playbook), 8)}  `}</Text>
           <Text color={color}>{note}</Text>
         </Text>
@@ -619,7 +626,7 @@ export const register: Register = on => {
         {timeline.map(flowRow)}
         {rule}
         <Text dimColor>記号  ● 済み  ⊘ 省いた  ◉ いまの段階  ○ これから</Text>
-        <Text dimColor>      ✔ 完了  ▶ いまのタスク  ⏸ あなたの判断待ち  ▷ 途中  □ 残りのやること</Text>
+        <Text dimColor>      ✔ 完了  ▶ いまのタスク  ⏸ あなたの判断待ち  ▷ 途中  ✕ 中止  □ 残りのやること</Text>
         <Text dimColor>      █ 周回にかかった時間  ▸ 押すと開く  ▾ 開いている</Text>
         <Text dimColor>周回とやることは、矢印キーで選んで Enter か、クリックで開きます。</Text>
         <Text dimColor>{`3 秒ごとに自動で更新します。記録の最終更新は ${lastEdit ? `${ago(at - lastEdit)}前` : 'まだありません'}。`}</Text>
