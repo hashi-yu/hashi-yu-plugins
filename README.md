@@ -25,6 +25,8 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 
 ## インストールする
 
+pstack 本体、外部の席、`/track` をまとめて 1 つのリポジトリで使うときは、この節ではなく「別のリポジトリで pstack 一式を使う」の手順に従います。
+
 このリポジトリは非公開です。Claude Code はマーケットプレイスを HTTPS で取得するので、git が github.com の HTTPS 認証を使える状態にしておきます。`gh` を使うなら、`gh auth login` のあとに `gh auth setup-git` を一度実行します。
 
 1. マーケットプレイスを追加します。
@@ -44,6 +46,46 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 1 つのプロジェクトだけで使うときは、手順 1 と 2 のコマンドに `--scope project` を付けて、そのプロジェクトのディレクトリで実行します。
 
 プロジェクトの `CLAUDE.md` に `## External seats on pstack panels` の節がある場合は、その節と、その節が使う `.claude/scripts/pi-runner.sh` を削除してください。節を残すと、古いルールとこのプラグインのルールが両方入ります。
+
+## 別のリポジトリで pstack 一式を使う
+
+この手順で、pstack 本体、外部の席、`/track` の 3 つを、1 つのリポジトリだけで使えるようにします。インストールは `local` スコープで行い、設定は commit されないファイルにだけ書きます。そのため、他の人と共有しているリポジトリでも使えます。
+
+Claude Code のエージェントは、この節を読んで手順 1〜4 を実行できます。対象のリポジトリで「hashi-yu/pstack-external-seats を使って、このリポジトリで pstack を使えるようにして」と頼みます。手順 5 は人が行います。
+
+1. `claude plugin marketplace list` を実行します。`pstack-claude` と `hashi-yu-plugins` のうち、一覧にないものを追加します。
+
+	```sh
+	claude plugin marketplace add michael-denyer/pstack-claude
+	claude plugin marketplace add hashi-yu/pstack-external-seats
+	```
+
+2. リポジトリのルートで、3 つのプラグインをインストールします。設定は `.claude/settings.local.json` に入ります。すでに入っているプラグインは、何も変えずに終わります。
+
+	```sh
+	claude plugin install pstack@pstack-claude --scope local
+	claude plugin install pstack-external-seats@hashi-yu-plugins --scope local
+	claude plugin install pstack-track@hashi-yu-plugins --scope local
+	```
+
+3. リポジトリのルートの `CLAUDE.local.md` に、次の行を足します。Claude Code は、このファイルを `CLAUDE.md` と一緒に読み込みます。`~/.claude/pstack-models.md` がなければ、先に `/setup-pstack` で作ります。
+
+	```
+	@~/.claude/pstack-models.md
+	```
+
+4. 3 つのファイルを git の対象から外します。`.git/info/exclude` に書くので、共有の `.gitignore` は変わりません。
+
+	```sh
+	ex="$(git rev-parse --git-path info/exclude)"
+	for p in CLAUDE.local.md .audit/ .claude/settings.local.json; do
+		grep -qxF "$p" "$ex" || echo "$p" >> "$ex"
+	done
+	```
+
+5. そのリポジトリで Claude Code を起動し直します。外部ファイルの読み込みを承認するダイアログが出たら、許可します。許可しないと `pstack-models.md` が読み込まれず、arena などの席は pstack の既定のモデルで動きます。
+
+`/track` を開いてペインが出れば、3 つとも入っています。外部の席のモデルはユーザー単位の設定に保存されているので、どのリポジトリでも同じモデルを使います。
 
 ## 外部モデルを変える
 
