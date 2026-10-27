@@ -28,6 +28,7 @@ declare module 'claude-code' {
       stages: Shaped<Record<string, StageMark>>
       pick: Shaped<Pick>
       spacing: Shaped<Spacing>
+      earlier: Shaped<boolean>
       workers: Shaped<Worker[]>
       turn: Shaped<Turn>
       now: number

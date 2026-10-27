@@ -5,6 +5,7 @@ import type { On } from 'claude-code'
 const ROOT = '/proj'
 const AUDIT = `${ROOT}/.audit`
 const SURFACES = ['terminal', 'desktop'] as const
+const NOW = new Date(2026, 9, 27, 18, 0).getTime()
 
 const PANE = {
   plugin: 'pstack-track',
@@ -72,9 +73,16 @@ const STOPPED = '中止: README の手順に切り替えた (readme-setup)'
 const STOPPED_NO_ROUNDS = NO_ROUNDS.replace('開始: 2026-10-27 09:44', `開始: 2026-10-27 09:44\n${STOPPED}`)
 const STOPPED_TWO_ROUNDS = TWO_ROUNDS.replace('決めたこと: 文章でなく図で示す · 全部日本語', `決めたこと: 文章でなく図で示す · 全部日本語\n${STOPPED}`)
 
+const record = (title: string, start: string, { open = false, stopped = false } = {}) => `# ${title} (Investigation playbook)
+開始: ${start}${stopped ? `\n${STOPPED}` : ''}
+
+- [x] 1. Route through the how skill.
+- [${open ? ' ' : 'x'}] 2. Throughput checkpoint stays one line.
+`
+
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
-  mock.clock(on)
+  mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -83,7 +91,7 @@ function world(on: On, records: Record<string, string>) {
   on('fs.list', (_, e) => ({
     value:
       e.path === AUDIT
-        ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: Date.now(), isLink: false }))
+        ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: NOW, isLink: false }))
         : [],
   }))
   on('fs.read', (_, e) => ({ value: records[e.path.slice(`${AUDIT}/`.length)] ?? '' }))
@@ -193,13 +201,8 @@ test('a record with no round sections still shows its stage and tasks, on termin
   }
 })
 
-// The record starts at 23:00 yesterday, so round 2 at 0:00 opens one hour in, whatever time the test runs.
 test('a round that opens past midnight starts its time bar after the round before it, on terminal and desktop', async ($, on) => {
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000)
-  const day = [yesterday.getFullYear(), yesterday.getMonth() + 1, yesterday.getDate()]
-    .map(n => String(n).padStart(2, '0'))
-    .join('-')
-  const overnight = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', `開始: ${day} 23:00`)
+  const overnight = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2026-10-26 23:00')
     .replace('### 第 1 回 12:02', '### 第 1 回 23:00')
     .replace('### 第 2 回 12:12', '### 第 2 回 0:00')
   world(on, { 'track.todo.md': overnight })
@@ -249,4 +252,80 @@ test('a record whose start time is still ahead of the clock keeps each time bar 
     expect((await ui.find({ key }))?.text.length).toBeLessThan(PANE.props.bodyColumns)
   }
   await ui.unmount()
+})
+
+test('a finished record from before today folds into one row, and a finished record from today stays, on terminal and desktop', async ($, on) => {
+  world(on, {
+    'old.todo.md': record('昨日の調べもの', '2026-10-26 09:00'),
+    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
+  })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
+    expect(await shown(ui, /今日の調べもの/)).toMatch(/^ {2}✔ 00:00 {2}今日の調べもの +調査 *$/)
+    expect(await shown(ui, /昨日の調べもの/)).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('pressing the 以前の記録 row opens the earlier records with their dates, and pressing it again folds them, on terminal and desktop', async ($, on) => {
+  world(on, {
+    'old.todo.md': record('昨日の調べもの', '2026-10-26 09:00'),
+    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
+  })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'earlier' })
+    expect(await shown(ui, /以前の記録/)).toBe('  ▾ 以前の記録 1 件')
+    expect(await shown(ui, /昨日の調べもの/)).toMatch(/^ {2}✔ 10\/26 09:00 {2}昨日の調べもの/)
+    expect(await shown(ui, /今日の調べもの/)).toMatch(/^ {2}✔ 00:00 {8}今日の調べもの/)
+    await ui.press({ key: 'earlier' })
+    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
+    expect(await shown(ui, /昨日の調べもの/)).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a record from before today with a step left stays in the folded flow with its date, and its いまのタスク line carries the date, on terminal and desktop', async ($, on) => {
+  world(on, {
+    'open.todo.md': record('昨日からの調べもの', '2026-10-26 09:00', { open: true }),
+    'done.todo.md': record('昨日の調べもの', '2026-10-26 08:00'),
+    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
+  })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /いまのタスク/)).toContain('昨日からの調べもの  10/26 09:00 開始 · ')
+    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
+    expect(await shown(ui, /^ {2}\S .*昨日からの調べもの/)).toMatch(/^ {2}▶ 10\/26 09:00 {2}昨日からの調べもの +調査 +いまここ$/)
+    expect(await shown(ui, /^ {2}\S .*今日の調べもの/)).toMatch(/^ {2}✔ 00:00 {8}今日の調べもの/)
+    expect(await shown(ui, /^ {2}\S .*昨日の調べもの/)).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a stopped record from before today folds like a finished one, on terminal and desktop', async ($, on) => {
+  world(on, {
+    'stopped.todo.md': record('昨日やめた調べもの', '2026-10-26 09:00', { open: true, stopped: true }),
+    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
+  })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
+    expect(await shown(ui, /昨日やめた調べもの/)).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a current task that started two days ago counts its time in days, on terminal and desktop', async ($, on) => {
+  world(on, { 'old.todo.md': record('二日前からの調べもの', '2026-10-25 18:00', { open: true }) })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /いまのタスク/)).toMatch(/  10\/25 18:00 開始 · 2日$/)
+    await ui.unmount()
+  }
 })

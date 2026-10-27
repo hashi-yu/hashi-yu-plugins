@@ -85,6 +85,7 @@ const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { sh
 const stages = atom({ plugin: 'pstack-track', key: 'stages' } as const, {}, { shape: 'stages-2' })
 const pick = atom({ plugin: 'pstack-track', key: 'pick' } as const, NO_PICK, { shape: 'pick-1' })
 const spacingAtom = atom({ plugin: 'pstack-track', key: 'spacing' } as const, 'blank' as Spacing, { shape: 'spacing-1' })
+const earlierAtom = atom({ plugin: 'pstack-track', key: 'earlier' } as const, false, { shape: 'earlier-1' })
 const workers = atom({ plugin: 'pstack-track', key: 'workers' } as const, [], { shape: 'workers-3' })
 const turn = atom({ plugin: 'pstack-track', key: 'turn' } as const, { working: false, since: 0 }, { shape: 'turn-2' })
 const now = atom({ plugin: 'pstack-track', key: 'now' } as const, 0)
@@ -144,12 +145,23 @@ function wrapText(text: string, width: number, maxLines: number): string[] {
 
 function ago(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
-  return s < 90 ? `${s}秒` : s < 5400 ? `${Math.round(s / 60)}分` : `${Math.round(s / 3600)}時間`
+  return s < 90
+    ? `${s}秒`
+    : s < 5400
+      ? `${Math.round(s / 60)}分`
+      : s < 86400
+        ? `${Math.round(s / 3600)}時間`
+        : `${Math.round(s / 86400)}日`
 }
 
 function hhmm(ms: number): string {
   const d = new Date(ms)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function mmdd(ms: number): string {
+  const d = new Date(ms)
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
 }
 
 const stepInfo = (playbook: string, i: number): StepInfo =>
@@ -302,7 +314,7 @@ async function refresh($: EngineInterface) {
   const live: Worker[] = (await $.agent.list())
     .filter(agent => agent.status in WORKER_STATUS)
     .map(agent => ({ description: agent.description, status: agent.status }))
-  const at = Date.now()
+  const at = await $.clock.now()
   await update($, tracks, () => parsed)
   await update($, stages, marks => markStages(parsed, marks, at))
   await update($, workers, () => live)
@@ -315,7 +327,8 @@ function ensureTimer($: EngineInterface) {
 }
 
 async function markTurn($: EngineInterface, working: boolean) {
-  await update($, turn, (): Turn => ({ working, since: Date.now() }))
+  const since = await $.clock.now()
+  await update($, turn, (): Turn => ({ working, since }))
   ensureTimer($)
   await refresh($)
 }
@@ -358,12 +371,19 @@ export const register: Register = on => {
     const marks = await read($, stages)
     const picked = await read($, pick)
     const spacing = await read($, spacingAtom)
+    const earlierOpen = await read($, earlierAtom)
     const width = Math.max(40, e.props.bodyColumns)
     const valueCols = width - LABEL_COLS
     const indent = ' '.repeat(LABEL_COLS)
     const rule = <Text dimColor>{'─'.repeat(Math.min(width, 72))}</Text>
     const focus = focusOf(all)
     const timeline = [...all].sort((a, b) => a.startedAt - b.startedAt)
+    const today = new Date(at).setHours(0, 0, 0, 0)
+    const stamp = (ms: number) => (ms >= today ? hhmm(ms) : `${mmdd(ms)} ${hhmm(ms)}`)
+    const inFlow = timeline.filter(track => track.startedAt >= today || isActive(track))
+    const earlierCount = timeline.length - inFlow.length
+    const flow = earlierOpen ? timeline : inFlow
+    const stampCols = Math.max(0, ...flow.map(track => cols(stamp(track.startedAt))))
     const lastEdit = Math.max(0, ...all.map(track => track.mtimeMs))
     const label = (text: string) => <Text dimColor>{pad(`  ${text}`, LABEL_COLS)}</Text>
     const gap = (key: string) =>
@@ -511,7 +531,7 @@ export const register: Register = on => {
           <Text>
             <Text bold color="suggestion">{'▶ いまのタスク  '}</Text>
             <Text bold>{clip(track.title, width - 34)}</Text>
-            <Text dimColor>{`  ${hhmm(track.startedAt)} 開始 · ${ago(at - track.startedAt)}`}</Text>
+            <Text dimColor>{`  ${stamp(track.startedAt)} 開始 · ${ago(at - track.startedAt)}`}</Text>
           </Text>
           <Text>
             {label('段階')}
@@ -582,7 +602,7 @@ export const register: Register = on => {
       return (
         <Text>
           <Text color={color}>{`  ${glyph} `}</Text>
-          <Text dimColor>{`${hhmm(track.startedAt)}  `}</Text>
+          <Text dimColor>{`${pad(stamp(track.startedAt), stampCols)}  `}</Text>
           <Text bold={track === focus} strikethrough={track.cancelled !== null}>{title}</Text>
           {' '.repeat(titleCols - cols(title))}
           <Text dimColor>{`  ${pad(playbookName(track.playbook), 8)}  `}</Text>
@@ -623,7 +643,12 @@ export const register: Register = on => {
         ))}
         {all.length > 0 && rule}
         {all.length > 0 && <Text dimColor>これまでの流れ (開始した順)</Text>}
-        {timeline.map(flowRow)}
+        {earlierCount > 0 && (
+          <Button key="earlier" plain onPress={() => update($, earlierAtom, (open): boolean => !open)}>
+            <Text>{`  ${earlierOpen ? '▾' : '▸'} 以前の記録 ${earlierCount} 件`}</Text>
+          </Button>
+        )}
+        {flow.map(flowRow)}
         {rule}
         <Text dimColor>記号  ● 済み  ⊘ 省いた  ◉ いまの段階  ○ これから</Text>
         <Text dimColor>      ✔ 完了  ▶ いまのタスク  ⏸ あなたの判断待ち  ▷ 途中  ✕ 中止  □ 残りのやること</Text>
