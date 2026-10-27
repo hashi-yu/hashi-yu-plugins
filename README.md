@@ -4,6 +4,8 @@ pstack の arena、architect、interrogate のパネルに、Claude 以外のモ
 
 pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude)) には手を入れません。本体は `/plugin update` だけで最新版に追従できます。
 
+このリポジトリはマーケットプレイス `hashi-yu-plugins` として、プラグインを 2 つ配ります。この文書の大半は pstack-external-seats の説明です。もう 1 つの pstack-track は、pstack の作業状況を `/track` で図にします（「pstack の作業状況を `/track` で見る」を参照）。
+
 ## しくみ
 
 セッションの開始時と再開時、`/clear` の後、コンパクションの後に、SessionStart フックが `plugins/pstack-external-seats/hooks/external-seats.md` を出力します。Claude Code はフックの出力をセッションのコンテキストに入れます。pstack も同じ方法で poteto-mode の指示を入れています。
@@ -168,17 +170,70 @@ SEAT_TIMEOUT=600 <seat_runner.py のパス> readonly opencode:opencode/glm-5.3-f
 
 既定値そのものを変えるときは、`plugins/pstack-external-seats/.claude-plugin/plugin.json` の `userConfig.external_models.default` を書き換え、次の「プラグインを更新する」の手順で配ります。
 
+## pstack の作業状況を `/track` で見る
+
+pstack-track は、pstack がいま何のタスクのどの段階にいるかを図で見せるプラグインです。pstack のセッションが `.audit/<タスク名>.todo.md` に書く todo の記録を読みます。pstack 本体と一緒に使います。
+
+### `/track` のペイン
+
+Claude Code のプロンプトで `/track` を実行すると、ペインが開きます。ペインは、プロジェクトのルートにある `.audit` の `*.todo.md` を 3 秒ごとに読み直します。手順かやることが残っている記録のうち、いちばん最近に変わったものを「いまのタスク」として、次のものを出します。
+
+- タスク名と、開始した時刻。
+- playbook の段階を並べたレール。済んだ段階、省いた段階、いまの段階、これからの段階を記号で分けます。直しが入って周回が 2 回以上になると、`第 2 回` のように周回の番号も出ます。
+- いまの段階とその説明、次の段階。あなたの判断を待っている項目があるときは、次の段階の代わりにその項目が出ます。
+- 全体の依頼と目的。周回が 2 回以上あるときは、選んだ回の依頼と目的も並びます。
+- 決めたこと。
+- 周回ごとにかかった時間の帯。行を押すと、その回の依頼、目的、やることに切り替わります。
+- やることの一覧と、済んだ数。メモのあるやることを押すと、メモが開きます。
+
+ペインの下のほうには、裏で動いているサブエージェントと、これまでのタスクを開始した順に並べた一覧が出ます。Esc キーで入力欄に戻っても、ペインは残ります。閉じるときは `[閉じる]` を押します。`[間隔 空行 ⇄]` のボタンを押すと、項目の間の区切りが空行、点線、詰めるの順に変わります。
+
+### 入力欄の下の 1 行
+
+セッションが始まると、入力欄の下に 1 行の状況表示が出ます。この行は、いまのタスク名、playbook、周回、段階と、Claude が作業中か、あなたの番かを示します。たとえば次のように出ます。
+
+```text
+▶ 作業の見える化 /track の試作 · 試作 第 2 回 5/6 段階目 確認 · ⏸ あなたの判断待ち 1
+```
+
+手順もやることも残っていないときは、`pstack ✔ 進行中のタスクはありません` で始まる行が出ます。`.audit` に記録がないときは、何も出ません。
+
+### 記録の形式
+
+ペインは、記録が決まった形式で書かれていることを前提にします。形式から外れた部分は、ペインに出ません。たとえば見出しに playbook の名前がないと、段階は名前の代わりに番号で出ます。
+
+形式は SessionStart フックが Claude に教えます。フックは、セッションの開始時と再開時、`/clear` の後、コンパクションの後に、`plugins/pstack-track/hooks/record-format.md` を出力します。主な決まりは次のとおりです。
+
+- 見出しは `# <日本語のタスク名> (<Playbook> playbook)` の形です。かっこの中の playbook の名前は英語のままです。
+- 見出しの下に `目的:`、`開始: YYYY-MM-DD HH:MM`、`依頼:`、`決めたこと:` の行を書きます。決めたことは ` · ` で区切ります。
+- `## Task` の下に、周回ごとに `### 第 N 回 HH:MM` の節を作り、その回の `依頼:` と `目的:`、やることを書きます。
+- やることのメモは、そのやることの下に 2 字下げで書きます。あなたの判断を待つやることは `Operator:` で始めます。
+- あなたが直しを頼むと、Claude は新しい周回を始め、作る段階から後の手順のチェックを外します。作る段階は、Prototype と Bug fix では 3 番目、Feature では 4 番目の手順です。レールはその段階に戻ります。
+
+### pstack-track をインストールする
+
+`/track` には、hooks モジュール (`hooks/hooks.json` の `modules`) を読み込める Claude Code が要ります。テストを通したのは Claude Code 2.1.311 です。
+
+1. マーケットプレイスをまだ追加していなければ、「インストールする」の手順 1 で追加します。
+2. 使うプロジェクトのディレクトリで、プラグインをインストールします。
+
+	```sh
+	claude plugin install pstack-track@hashi-yu-plugins --scope project
+	```
+
+3. Claude Code を再起動します。
+
 ## プラグインを更新する
 
 フック、ルール、スクリプト、既定値のどれかを変えたときの手順です。
 
-1. `plugins/pstack-external-seats/.claude-plugin/plugin.json` と `.claude-plugin/marketplace.json` の `version` を、同じ新しい値に上げます。
+1. 変えたプラグインの `plugins/<プラグイン名>/.claude-plugin/plugin.json` と、`.claude-plugin/marketplace.json` にあるそのプラグインの `version` を、同じ新しい値に上げます。`<プラグイン名>` は `pstack-external-seats` か `pstack-track` です。
 2. 変更をコミットして push します。
 3. マーケットプレイスとプラグインを更新します。
 
 	```sh
 	claude plugin marketplace update hashi-yu-plugins
-	claude plugin update pstack-external-seats@hashi-yu-plugins
+	claude plugin update <プラグイン名>@hashi-yu-plugins
 	```
 
 4. Claude Code を再起動します。

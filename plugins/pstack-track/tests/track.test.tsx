@@ -1,0 +1,221 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine, Mounted } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const ROOT = '/proj'
+const AUDIT = `${ROOT}/.audit`
+const SURFACES = ['terminal', 'desktop'] as const
+
+const PANE = {
+  plugin: 'pstack-track',
+  component: 'Pane',
+  requestId: 'pstack-track',
+  props: {
+    title: 'pstack',
+    isFocused: true,
+    bodyColumns: 100,
+    placement: 'inline',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+// Trimmed from a live record, with step 5 left open so the task is still in progress.
+const TWO_ROUNDS = `# 作業の見える化 /track の試作 (Prototype playbook)
+目的: いま何のタスクのどの段階かを、ひと目で分かるようにする
+開始: 2026-10-27 12:02
+依頼: pstack の動きを図で見せる mod を試作する
+決めたこと: 文章でなく図で示す · 全部日本語
+
+- [x] 1. Scope the decision the prototype exists to make.
+  decision: which figure shows what the session is doing.
+- [x] 2. Gather references when the design space is open.
+  skip: the operator set the direction.
+- [x] 3. Build throwaway in an isolated scratch dir.
+- [x] 4. When comparing alternatives, build them behind one switcher.
+- [ ] 5. Verify on the matching surface.
+- [ ] 6. Present alternatives, tradeoffs, and a recommendation.
+
+## Task
+
+### 第 1 回 12:02
+依頼: playbook トラッカーを試作する
+目的: 見ただけで何をしているかが分かる図を作る
+- [x] 試作の mod /track を作る
+  記号のレールと木の 2 案。状況は .audit の記録から読む
+- [x] Operator: 本番のセッションで /track を開いて判断する
+  あなた: 見ても何が何だか分からない
+
+### 第 2 回 12:12
+依頼: 表示と説明を増やして分かりやすくする
+目的: 記号と略語の意味を、図の中で読めるようにする
+- [x] 日本語の見出しと凡例を足す
+- [ ] Operator: 詳しい表示を見て判断する
+`
+
+const NO_ROUNDS = `# 外部モデルを選択式にできるかの調査 (Investigation playbook)
+目的: config で外部モデルを一覧から選べるかを調べる
+開始: 2026-10-27 09:44
+
+- [x] 1. Route through the how skill.
+- [x] 2. Throughput checkpoint stays one line.
+- [ ] 3. Produce the how-shaped output.
+- [ ] 4. Apply the unslop skill to the reply.
+
+## Task
+- [x] multiple:true の値がフックにどう届くかを調べる
+  配列はカンマでつないだ文字列で届く
+- [ ] 各クライアントのモデル一覧を数える
+`
+
+function world(on: On, records: Record<string, string>) {
+  const status: (string | undefined)[] = []
+  mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.root', () => ({ value: ROOT }))
+  on('agent.list', () => ({ value: [] }))
+  on('fs.list', (_, e) => ({
+    value:
+      e.path === AUDIT
+        ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: Date.now(), isLink: false }))
+        : [],
+  }))
+  on('fs.read', (_, e) => ({ value: records[e.path.slice(`${AUDIT}/`.length)] ?? '' }))
+  on('ui.status', (_, e) => {
+    status.push(e.text)
+    return { value: undefined }
+  })
+  return { status }
+}
+
+async function openTrack($: Engine) {
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({
+    command: 'track',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 100 },
+  })
+}
+
+type Ui = Pick<Mounted, 'find' | 'findAll'>
+
+const shown = async (ui: Ui, pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
+const keys = async (ui: Ui, prefix: string) =>
+  (await ui.findAll({ type: 'Button' })).flatMap(button => (button.key?.startsWith(prefix) ? [button.key] : []))
+
+test('a two-round record shows its title, stage rail, and both requests, on terminal and desktop', async ($, on) => {
+  world(on, { 'track.todo.md': TWO_ROUNDS })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /^作業の見える化 \/track の試作$/)).toBeDefined()
+    expect(await shown(ui, /段階/)).toBe(
+      '  段階        第 2 回  ●範囲─⊘参考─●作成─●比較─◉確認─○決定  5/6 段階目',
+    )
+    expect(await shown(ui, /全体/)).toBe('  全体      ┃ 依頼  pstack の動きを図で見せる mod を試作する')
+    expect(await shown(ui, /┃ 依頼  表示と説明/)).toBe('  第 2 回   ┃ 依頼  表示と説明を増やして分かりやすくする')
+    expect(await keys(ui, 'round-')).toEqual(['round-1', 'round-2'])
+    expect(await keys(ui, 'task-')).toEqual(['task-2-0', 'task-2-1'])
+    await ui.unmount()
+  }
+})
+
+test('pressing the 第 1 回 row switches the round block and the tasks to round 1, on terminal and desktop', async ($, on) => {
+  world(on, { 'track.todo.md': TWO_ROUNDS })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'round-1' })
+    expect(await shown(ui, /┃ 依頼  playbook/)).toBe('  第 1 回   ┃ 依頼  playbook トラッカーを試作する')
+    expect(await shown(ui, /表示と説明/)).toBeUndefined()
+    expect(await keys(ui, 'task-')).toEqual(['task-1-0', 'task-1-1'])
+    expect((await ui.find({ key: 'task-1-0' }))?.text).toContain('試作の mod /track を作る')
+    await ui.press({ key: 'round-2' })
+    await ui.unmount()
+  }
+})
+
+test('pressing a task with a note opens the note, and pressing it again closes it, on terminal and desktop', async ($, on) => {
+  world(on, { 'track.todo.md': TWO_ROUNDS })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'round-1' })
+    expect(await shown(ui, /│/)).toBeUndefined()
+    await ui.press({ key: 'task-1-1' })
+    expect(await shown(ui, /│/)).toContain('│ あなた: 見ても何が何だか分からない')
+    await ui.press({ key: 'task-1-1' })
+    expect(await shown(ui, /│/)).toBeUndefined()
+    await ui.press({ key: 'round-2' })
+    await ui.unmount()
+  }
+})
+
+test('the status line names the task, its round, its stage, and what waits on you', async ($, on) => {
+  const { status } = world(on, { 'track.todo.md': TWO_ROUNDS })
+  await openTrack($)
+  expect(status.at(-1)).toBe('▶ 作業の見える化 /track の試作 · 試作 第 2 回 5/6 段階目 確認 · ⏸ あなたの判断待ち 1')
+})
+
+test('an empty .audit says there is no record and clears the status line, on terminal and desktop', async ($, on) => {
+  const { status } = world(on, {})
+  await openTrack($)
+  expect(status).not.toHaveLength(0)
+  expect(status.at(-1)).toBeUndefined()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /がありません/)).toBe('◇ /proj/.audit に作業の記録 (*.todo.md) がありません')
+    await ui.unmount()
+  }
+})
+
+test('a record with no round sections still shows its stage and tasks, on terminal and desktop', async ($, on) => {
+  const { status } = world(on, { 'picker.todo.md': NO_ROUNDS })
+  await openTrack($)
+  expect(status.at(-1)).toBe('▶ 外部モデルを選択式にできるかの調査 · 調査 3/4 段階目 回答 · ⏸ あなたの番')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /段階/)).toBe('  段階        ●調査─●見積─◉回答─○推敲  3/4 段階目')
+    expect(await shown(ui, /全体/)).toBe('  全体      ┃ 目的  config で外部モデルを一覧から選べるかを調べる')
+    expect(await keys(ui, 'round-')).toEqual([])
+    expect(await keys(ui, 'task-')).toEqual(['task-1-0', 'task-1-1'])
+    await ui.press({ key: 'task-1-0' })
+    expect(await shown(ui, /│/)).toContain('│ 配列はカンマでつないだ文字列で届く')
+    await ui.press({ key: 'task-1-0' })
+    await ui.unmount()
+  }
+})
+
+// The record starts at 23:00 yesterday, so round 2 at 0:00 opens one hour in, whatever time the test runs.
+test('a round that opens past midnight starts its time bar after the round before it, on terminal and desktop', async ($, on) => {
+  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000)
+  const day = [yesterday.getFullYear(), yesterday.getMonth() + 1, yesterday.getDate()]
+    .map(n => String(n).padStart(2, '0'))
+    .join('-')
+  const overnight = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', `開始: ${day} 23:00`)
+    .replace('### 第 1 回 12:02', '### 第 1 回 23:00')
+    .replace('### 第 2 回 12:12', '### 第 2 回 0:00')
+  world(on, { 'track.todo.md': overnight })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const barAt = async (key: string) => (await ui.find({ key }))?.text.indexOf('█') ?? -1
+    expect(await barAt('round-1')).toBeGreaterThan(0)
+    expect(await barAt('round-2')).toBeGreaterThan(await barAt('round-1'))
+    await ui.unmount()
+  }
+})
+
+test('a record whose start time is still ahead of the clock keeps each time bar inside its row', async ($, on) => {
+  const ahead = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2099-01-01 12:02')
+  world(on, { 'track.todo.md': ahead })
+  await openTrack($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (const key of ['round-1', 'round-2']) {
+    expect((await ui.find({ key }))?.text.length).toBeLessThan(PANE.props.bodyColumns)
+  }
+  await ui.unmount()
+})
