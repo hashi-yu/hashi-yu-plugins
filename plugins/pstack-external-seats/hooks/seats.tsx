@@ -1,13 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Entry, Fetch, Runner, Save } from '../types'
+import type { Catalog, Draft, Entry, Fetch, Runner, Save } from '../types'
 
 const PANE = 'seats'
+const KEY = 'pstack-external-seats.external_models'
 const SHOWN = 80
 const RUNNERS: readonly Runner[] = ['opencode', 'pi', 'cursor']
 // The pattern session-start.sh and seat_runner.py accept, so Save never writes an entry the hook refuses.
 const ENTRY = /^((opencode|pi):[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|cursor:[A-Za-z0-9._-]+)$/
+const SAVED = 'Saved. The next session uses these seats.'
+const IDLE: Save = { status: 'idle' }
 
 type Env = { HOME?: string; OPENCODE_BIN?: string; CURSOR_AGENT_BIN?: string }
 
@@ -59,11 +62,13 @@ const SOURCES: Record<Runner, Source> = {
 const catalog = atom(
   { plugin: 'pstack-external-seats', key: 'catalog' } as const,
   { opencode: { status: 'idle' }, pi: { status: 'idle' }, cursor: { status: 'idle' } },
-  { shape: 'catalog-1' },
+  { shape: 'catalog-2' },
 )
-const picked = atom({ plugin: 'pstack-external-seats', key: 'picked' } as const, [])
-const filter = atom({ plugin: 'pstack-external-seats', key: 'filter' } as const, '')
-const save = atom({ plugin: 'pstack-external-seats', key: 'save' } as const, { status: 'idle' }, { shape: 'save-1' })
+const draft = atom(
+  { plugin: 'pstack-external-seats', key: 'draft' } as const,
+  { picked: null, pinned: [], filter: '', save: IDLE },
+  { shape: 'draft-1' },
+)
 
 function lines(text: string): string[] {
   return text
@@ -81,11 +86,12 @@ function entries(value: string): string[] {
 }
 
 const seatOf = (entry: Entry) => `${entry.runner}:${entry.id}`
+const sameSeats = (a: string[], b: string[]) => a.length === b.length && a.every((seat, n) => seat === b[n])
 
 // Like the hook, a value with no entries means the plugin.json default.
-// A seat keys its button, so each seat shows once.
-async function currentSeats($: EngineInterface, stored: string): Promise<string[]> {
-  const seats = entries(stored)
+// A seat keys its row, so each seat shows once.
+async function seatsOf($: EngineInterface, value: string): Promise<string[]> {
+  const seats = entries(value)
   if (seats.length > 0) return [...new Set(seats)]
   const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
   return [...new Set(entries(manifest.userConfig.external_models.default))]
@@ -102,7 +108,6 @@ async function readEnv($: EngineInterface): Promise<Env> {
 // The first candidate that starts is the one a seat runs, so its failure is the runner's failure.
 async function fetchEntries($: EngineInterface, runner: Runner): Promise<Fetch> {
   const { candidates, missing, args, parse } = SOURCES[runner]
-  const started = await $.clock.now()
   for (const binary of candidates(await readEnv($))) {
     if (!binary) continue
     const run = await $.process.run([binary, ...args]).catch(() => undefined)
@@ -115,7 +120,7 @@ async function fetchEntries($: EngineInterface, runner: Runner): Promise<Fetch> 
     const listed = parse(run.stdout)
       .map(({ id, label }): Entry => ({ runner, id, label }))
       .filter(entry => ENTRY.test(seatOf(entry)))
-    return { status: 'ok', entries: listed, ms: (await $.clock.now()) - started }
+    return { status: 'ok', entries: listed }
   }
   return { status: 'error', message: missing }
 }
@@ -126,48 +131,84 @@ async function load($: EngineInterface, runner: Runner) {
   await update($, catalog, all => ({ ...all, [runner]: fetched }))
 }
 
-async function saveSeats($: EngineInterface) {
-  const value = (await read($, picked)).join(', ')
-  await update($, save, (): Save => ({ status: 'saving', value }))
-  const result = await $.config.set({ key: 'pstack-external-seats.external_models', value })
-  await update($, save, (): Save =>
-    result.deny === undefined ? { status: 'saved', value } : { status: 'denied', value, reason: result.deny },
-  )
+type View = { seats: string[]; save: Save; landed: boolean }
+
+// `raw` is this activation's stored value and `stored` the seats it means. Both change only through
+// the reload that a save or a /config edit causes.
+function view(d: Draft, raw: string, stored: string[]): View {
+  const picks = d.picked ?? stored
+  // A save result applies only while the picks are the ones it wrote, so a press after a save shows Unsaved.
+  const save = d.save.status !== 'idle' && d.save.value === picks.join(', ') ? d.save : IDLE
+  // The reload can drop the save's handler before it records the result. The stored value
+  // then shows the write landed.
+  const landed = (save.status === 'saving' || save.status === 'saved') && save.value === raw
+  // A landed save of no picks stored "", which the hook reads as the default seats.
+  return { seats: landed ? stored : picks, save, landed }
 }
 
-function fetchText(runner: Runner, fetch: Fetch): string {
-  switch (fetch.status) {
-    case 'ok':
-      return `${runner} ${fetch.entries.length} (${(fetch.ms / 1000).toFixed(1)}s)`
-    case 'error':
-      return `${runner} failed: ${fetch.message}`
-    default:
-      return `${runner} ${fetch.status}`
+// Save writes the picks, not the shown seats, so that after a landed save of no picks it writes "" again.
+async function saveSeats($: EngineInterface, stored: string[]) {
+  const value = ((await read($, draft)).picked ?? stored).join(', ')
+  await update($, draft, (d): Draft => ({ ...d, save: { status: 'saving', value } }))
+  const result = await $.config.set({ key: KEY, value })
+  await update($, draft, (d): Draft => ({
+    ...d,
+    save: result.deny === undefined ? { status: 'saved', value } : { status: 'denied', value, reason: result.deny },
+  }))
+}
+
+function changeText({ seats, save, landed }: View, stored: string[]): string {
+  switch (save.status) {
+    case 'denied':
+      return `Save refused: ${save.reason}`
+    case 'saving':
+      return landed ? SAVED : 'Saving...'
+    case 'saved':
+      return SAVED
+    case 'idle': {
+      if (sameSeats(seats, stored)) return ''
+      const added = seats.filter(seat => !stored.includes(seat)).length
+      const removed = stored.filter(seat => !seats.includes(seat)).length
+      return added + removed === 0 ? 'Unsaved: order changed' : `Unsaved: ${added} added, ${removed} removed`
+    }
   }
 }
 
-// A save reloads this plugin, which can drop the handler before it records the result.
-// The reloaded module's stored value then says whether the write landed.
-function saveText(state: Save, value: string, stored: string): string {
-  if (state.status === 'idle' || state.value !== value) return ''
-  if (state.status === 'denied') return `Save refused: ${state.reason}`
-  if (state.status === 'saved' || state.value === stored) return 'Saved. The next session uses these seats.'
-  return 'Saving...'
+function loadText(all: Catalog): string {
+  return RUNNERS.flatMap(runner => {
+    const fetch = all[runner]
+    switch (fetch.status) {
+      case 'ok':
+        return []
+      case 'error':
+        return [`${runner} failed: ${fetch.message}`]
+      default:
+        return [`${runner} loading`]
+    }
+  }).join('   ')
+}
+
+// The seats line drops each seat's provider, as `opencode:glm-5.3-flash-free`.
+function seatsLine(seats: string[]): string {
+  if (seats.length === 0) return 'No seats picked. Save to use the default list.'
+  return seats.map((seat, n) => `${n + 1} ${seat.replace(/:.*\//, ':')}`).join('  ')
 }
 
 export const register: Register = (on, options) => {
-  const stored = typeof options.external_models === 'string' ? options.external_models : ''
+  const raw = typeof options.external_models === 'string' ? options.external_models : ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'seats', description: 'Pick the external seats on pstack panels' })
     return next(e)
   })
 
+  // Picks the person has not saved stay for the next /seats.
   on('command.run', { command: 'seats' }, async $ => {
-    const seats = await currentSeats($, stored)
-    await update($, picked, () => seats)
-    await update($, filter, () => '')
-    await update($, save, (): Save => ({ status: 'idle' }))
+    const stored = await seatsOf($, raw)
+    await update($, draft, d => {
+      const { seats, landed } = view(d, raw, stored)
+      return { ...d, filter: '', pinned: seats, save: landed ? d.save : IDLE }
+    })
     const all = await read($, catalog)
     for (const runner of RUNNERS) {
       if (all[runner].status !== 'ok') void load($, runner)
@@ -181,65 +222,89 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button } = ui
     const Input = 'Input' in ui ? ui.Input : undefined
     const all = await read($, catalog)
-    const seats = await read($, picked)
-    const query = await read($, filter)
-    const saving = await read($, save)
+    const d = await read($, draft)
+    const stored = await seatsOf($, raw)
+    const shown = view(d, raw, stored)
+    const dirty = !sameSeats(shown.seats, stored)
 
-    const words = query.toLowerCase().split(/\s+/).filter(word => word !== '')
-    const matches = RUNNERS.flatMap(runner => {
+    const listed = RUNNERS.flatMap(runner => {
       const fetch = all[runner]
-      return fetch.status === 'ok' ? fetch.entries : []
-    }).filter(entry => {
-      const text = `${seatOf(entry)} ${entry.label}`.toLowerCase()
+      return fetch.status === 'ok' ? fetch.entries.map(entry => ({ seat: seatOf(entry), label: entry.label })) : []
+    })
+    // A pinned seat keeps its row while its runner loads or fails, so pressing the row still removes it.
+    const rows = [
+      ...d.pinned.map(seat => listed.find(row => row.seat === seat) ?? { seat, label: '' }),
+      ...listed.filter(row => !d.pinned.includes(row.seat)),
+    ]
+    const words = d.filter.toLowerCase().split(/\s+/).filter(word => word !== '')
+    const matches = rows.filter(row => {
+      const text = `${row.seat} ${row.label}`.toLowerCase()
       return words.every(word => text.includes(word))
     })
-    const toggle = (seat: string) =>
-      update($, picked, list => (list.includes(seat) ? list.filter(one => one !== seat) : [...list, seat]))
-    const count =
-      matches.length > SHOWN ? `${SHOWN} of ${matches.length} rows shown` : `${matches.length} rows`
+    const change = changeText(shown, stored)
+    const loading = loadText(all)
 
+    const toggle = (seat: string) =>
+      update($, draft, x => {
+        const { seats } = view(x, raw, stored)
+        return { ...x, picked: seats.includes(seat) ? seats.filter(one => one !== seat) : [...seats, seat] }
+      })
+    const filterBy = (value: string) =>
+      update($, draft, x => (x.filter === value ? x : { ...x, filter: value, pinned: view(x, raw, stored).seats }))
+
+    // The engine keeps focus by position across redraws. Save, Revert, Reload, and the filter are
+    // drawn in every state so that a press never shifts the rows below them under the focus.
     return (
       <Box flexDirection="column">
-        <Text dimColor>{`${RUNNERS.map(runner => fetchText(runner, all[runner])).join('   ')}   ${count}`}</Text>
-        <Box flexWrap="wrap" columnGap={1}>
-          {seats.length === 0 && <Text dimColor>No seats picked. Save to use the default list.</Text>}
-          {seats.map(seat => (
-            <Button key={`seat-${seat}`} onPress={() => toggle(seat)}>
-              {`${seat} ×`}
-            </Button>
-          ))}
-        </Box>
+        <Text>
+          <Text bold>Seats </Text>
+          {seatsLine(shown.seats)}
+        </Text>
         <Box columnGap={1}>
-          <Button key="save" label="Save" variant="primary" onPress={() => saveSeats($)} />
+          <Button key="save" label="Save" variant={dirty ? 'primary' : undefined} onPress={() => saveSeats($, stored)} />
+          <Button
+            key="revert"
+            label="Revert"
+            dimColor={!dirty}
+            onPress={() => update($, draft, x => ({ ...x, picked: null }))}
+          />
           <Button
             key="reload"
             label="Reload"
+            dimColor
             onPress={() => {
               for (const runner of RUNNERS) void load($, runner)
             }}
           />
-          <Text>{saveText(saving, seats.join(', '), stored)}</Text>
+          {change !== '' && <Text bold={dirty}>{change}</Text>}
+          {loading !== '' && <Text dimColor>{loading}</Text>}
         </Box>
         {Input !== undefined && (
           <Input
             key="filter"
-            label="Filter "
+            label={`Filter ${matches.length}/${rows.length} `}
             placeholder="words, such as cursor grok high"
-            value={query}
+            value={d.filter}
             autoFocus
-            onInput={value => update($, filter, () => value)}
-            onSubmit={value => update($, filter, () => value)}
+            onInput={filterBy}
+            onSubmit={filterBy}
           />
         )}
-        {matches.slice(0, SHOWN).map(entry => {
-          const seat = seatOf(entry)
+        {matches.slice(0, SHOWN).map(({ seat, label }) => {
+          const n = shown.seats.indexOf(seat)
+          const runner = seat.slice(0, seat.indexOf(':') + 1)
           return (
             <Button key={`row-${seat}`} plain onPress={() => toggle(seat)}>
-              {seats.includes(seat) ? '[x] ' : '[ ] '}
-              {seat} <Text dimColor>{entry.label}</Text>
+              {n < 0 ? '[ ] ' : `[${n + 1}] `}
+              <Text dimColor>{runner}</Text>
+              {seat.slice(runner.length)}
+              <Text dimColor>{label === '' ? '' : ` ${label}`}</Text>
             </Button>
           )
         })}
+        {matches.length > SHOWN && (
+          <Text dimColor>{`${matches.length - SHOWN} more rows. Add words to the filter.`}</Text>
+        )}
       </Box>
     )
   })
