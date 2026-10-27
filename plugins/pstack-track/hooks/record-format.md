@@ -92,3 +92,7 @@ End the heading with `(Arena skill)`, `(Architect skill)`, or `(Swarm skill)`. W
 ```
 
 Tick and skip the phases as you tick and skip playbook steps. When one of these skills runs inside a playbook step, do not open a second record. The playbook's record covers it.
+
+## Write each `Agent` description in Japanese
+
+Write the `description` of every `Agent` tool call in Japanese, such as `段階名の表を埋める`, whether or not this session keeps a record. The pane lists the running subagents by that description under `⚙ 裏で動いているサブエージェント`.

@@ -40,6 +40,7 @@ const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏�
 const colsOf = (ch: string) => (WIDE.test(ch) ? 2 : 1)
 const cols = (text: string) => [...text].reduce((n, ch) => n + colsOf(ch), 0)
 const pad = (text: string, n: number) => text + ' '.repeat(Math.max(0, n - cols(text)))
+const NAME_COLS = Math.min(12, Math.max(...Object.values(WORKFLOWS).map(info => cols(info.name))))
 
 function clip(text: string, n: number): string {
   if (cols(text) <= n) return text
@@ -529,7 +530,7 @@ export const register: Register = on => {
       )
     }
 
-    const titleCols = Math.max(16, Math.min(44, width - 36))
+    const titleCols = Math.max(16, Math.min(44, width - 28 - NAME_COLS))
     const flowRow = (track: Track) => {
       const asks = waitingOf(tasksOf(track)).length
       const [glyph, color, note] =
@@ -550,7 +551,7 @@ export const register: Register = on => {
           <Text dimColor>{`${pad(stamp(track.startedAt), stampCols)}  `}</Text>
           <Text bold={track === focus} strikethrough={track.cancelled !== null}>{title}</Text>
           {' '.repeat(titleCols - cols(title))}
-          <Text dimColor>{`  ${pad(workflowName(track.workflow), 8)}  `}</Text>
+          <Text dimColor>{`  ${pad(clip(workflowName(track.workflow), NAME_COLS), NAME_COLS)}  `}</Text>
           <Text color={color}>{note}</Text>
         </Text>
       )

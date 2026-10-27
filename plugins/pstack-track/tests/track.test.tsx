@@ -114,6 +114,23 @@ const SWARM = `# TODO コメントを数える (Swarm skill)
 - [ ] 4. Report
 `
 
+const REFACTORING = `# 表の読み込みを分ける (Refactoring playbook)
+目的: 表を別のファイルから読めるようにする
+開始: 2026-10-27 17:50
+
+- [x] 1. Pin the behavior contract first.
+- [x] 2. Name the structure the code is missing.
+- [ ] 3. Name the target shape.
+- [ ] 4. Subtract before you add.
+- [ ] 5. Move in small behavior-preserving steps.
+- [ ] 6. Prove behavior is unchanged on the real artifact.
+- [ ] 7. Confirm the change is worth keeping.
+- [ ] 8. Rebase into small ordered commits.
+`
+
+const playbook = (text: string, name: string) => text.replace('(Investigation playbook)', `(${name})`)
+const cols = (text: string) => [...text].reduce((n, ch) => n + (/[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 2 : 1), 0)
+
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
   const clock = mock.clock(on, { now: NOW })
@@ -296,20 +313,6 @@ test('a stopped record with an open Operator task reads 中止, not 判断待ち
   }
 })
 
-test('a playbook name that ends in skill, and a heading that goes on after playbook, keep the whole name, on terminal and desktop', async ($, on) => {
-  world(on, {
-    'skill.todo.md': record('pstack 一式を入れる', '2026-10-27 10:00').replace('(Investigation playbook)', '(Authoring or modifying a skill playbook)'),
-    'dirs.todo.md': record('ディレクトリを整理する', '2026-10-27 11:00').replace('(Investigation playbook)', '(Investigation playbook, then a scripted move)'),
-  })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /pstack 一式/)).toMatch(/^ {2}✔ 10:00 {2}pstack 一式を入れる +Authoring or modifying a skill *$/)
-    expect(await shown(ui, /ディレクトリを/)).toMatch(/^ {2}✔ 11:00 {2}ディレクトリを整理する +調査 *$/)
-    await ui.unmount()
-  }
-})
-
 test('a record whose start time is still ahead of the clock keeps each time bar inside its row', async ($, on) => {
   const ahead = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2099-01-01 12:02')
   world(on, { 'track.todo.md': ahead })
@@ -417,6 +420,45 @@ test('a Swarm skill record reads 並列作業 in the flow, with no (Swarm skill)
     expect(await shown(ui, /^TODO コメントを数える$/)).toBeDefined()
     expect(await shown(ui, /Swarm skill/)).toBeUndefined()
     expect(await shown(ui, /^ {2}\S .*TODO コメント/)).toMatch(/^ {2}▶ 17:40 {2}TODO コメントを数える +並列作業 +いまここ$/)
+    await ui.unmount()
+  }
+})
+
+test('a Refactoring record at step 3 shows 作り替え and its step-3 label in the rail and the status line, on terminal and desktop', async ($, on) => {
+  const { status } = world(on, { 'refactor.todo.md': REFACTORING })
+  await openTrack($)
+  expect(status.at(-1)).toBe('▶ 表の読み込みを分ける · 作り替え 3/8 段階目 目標 · ⏸ あなたの番')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /段階/)).toBe('  段階        ●固定─●構造─◉目標─○削除─○移行─○確認─○評価─○整理  3/8 段階目')
+    expect(await shown(ui, /^ {2}\S .*表の読み込み/)).toMatch(/^ {2}▶ 17:50 {2}表の読み込みを分ける +作り替え +いまここ$/)
+    await ui.unmount()
+  }
+})
+
+test('a playbook name that ends in skill, and a heading that goes on after playbook, read in Japanese in the flow, on terminal and desktop', async ($, on) => {
+  world(on, {
+    'skill.todo.md': playbook(record('pstack 一式を入れる', '2026-10-27 10:00'), 'Authoring or modifying a skill playbook'),
+    'dirs.todo.md': playbook(record('ディレクトリを整理する', '2026-10-27 11:00'), 'Investigation playbook, then a scripted move'),
+  })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /pstack 一式/)).toMatch(/^ {2}✔ 10:00 {2}pstack 一式を入れる +skill の作成 *$/)
+    expect(await shown(ui, /ディレクトリを/)).toMatch(/^ {2}✔ 11:00 {2}ディレクトリを整理する +調査 *$/)
+    await ui.unmount()
+  }
+})
+
+test('a stopped record whose workflow name is long keeps 中止 inside its flow row in a narrow pane, on terminal and desktop', async ($, on) => {
+  const long = playbook(record('新しい手順の調べもの', '2026-10-27 09:00', { stopped: true }), 'Dependency upgrade across repositories playbook')
+  world(on, { 'long.todo.md': long })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 60 }, surface })
+    const row = (await shown(ui, /新しい手順の調べもの/)) ?? ''
+    expect(row).toMatch(/^ {2}✕ 09:00 {2}新しい手順の調べもの +Dependency.*… +中止$/)
+    expect(cols(row)).toBeLessThanOrEqual(60)
     await ui.unmount()
   }
 })
