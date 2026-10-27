@@ -19,6 +19,7 @@ pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/
 - `opencode:` の席を使うなら、OpenCode v2 がインストールされていること。`seat_runner.py` は、環境変数 `OPENCODE_BIN`、`PATH`、`~/.opencode/bin/opencode` の順に `opencode` を探します。
 - `pi:` の席を使うなら、`pi` コマンドが `PATH` にあり、席のモデルのプロバイダーにサインインしていること。
 - `cursor:` の席を使うなら、Cursor CLI がインストールされ、`cursor-agent login` でサインインしていること。`seat_runner.py` は、環境変数 `CURSOR_AGENT_BIN`、`PATH`、`~/.local/bin/cursor-agent` の順に `cursor-agent` を探します。既定値には `cursor:` の席が 1 つ入っています。
+- `/seats` で席を選ぶなら、hooks モジュール (`hooks/hooks.json` の `modules`) を読み込める Claude Code。動作を確かめたのは Claude Code 2.1.311 です。ほかのバージョンでは確かめていません。
 
 ## インストールする
 
@@ -66,14 +67,36 @@ Cursor のモデル ID には `provider/` の部分がありません。推論�
 
 `cursor:grok-4.7-high` は、Cursor CLI で Grok 4.7 を動かします。この席の利用料は、`cursor-agent` にサインインしているアカウントの Cursor のプランにかかります。
 
-値を変えるには、Claude Code の `/config` パネルで **External models** の行を編集します。シェルからは次のように変えます。
+値は、`/seats` のペイン、`/config` パネル、シェルのどれでも変えられます。変更は次に始まるセッションから効きます。値を空にするか、空白とカンマだけにすると、既定値に戻ります。3 つの形のどれにも当たらないエントリが 1 つでもあると、セッション開始フックがエラーで止まります。たとえば、`pi:grok-4.7` のように `provider/` のない `pi:` のエントリや、`cursor:xai/grok-4.7` のように `provider/` の付いた `cursor:` のエントリです。そのときルールは注入されません。エラーメッセージには、その不正なエントリが入ります。
+
+### `/seats` で選ぶ
+
+Claude Code のプロンプトで `/seats` を実行すると、外部の席を選ぶペインが開きます。ペインは `opencode models --standalone`、`pi --list-models`、`cursor-agent --list-models` を実行し、3 つのモデル一覧を 1 つのリストに並べます。各行は `runner:モデル ID` の形で、後ろにクライアントが出した説明が付きます。
+
+リストの上には、次の 4 つが並びます。
+
+1. クライアントごとの読み込みの結果と、リストの行数。読み込めなかったクライアントには、その理由が出ます。ほかのクライアントのモデルは、そのままリストに並びます。
+2. いまの席のボタン。パネルに並ぶ順です。ボタンを押すと、その席を外します。
+3. **Save** と **Reload** のボタン。**Save** は、いまの席を並んだ順のまま `external_models` に保存します。保存できなかったときは、その理由が出ます。**Reload** は、3 つのモデル一覧を読み込み直します。
+4. **Filter** の入力欄。空白で区切った語をすべて含む行だけが、リストに残ります。大文字と小文字は区別しません。
+
+リストの行を押すと、その席がいまの席の最後に加わります。`[x]` の付いた行を押すと、その席を外します。リストは 80 行までです。それより多いときは、1 行目に `80 of 410 rows shown` のように出ます。語を足して絞り込んでください。
+
+たとえば、`/seats` を実行して `cursor grok high` と入力します。Tab キーで最初の行に移り、Enter キーを押すと、`cursor:grok-4.7-high` が席に加わります。最後に **Save** を押します。Esc キーでペインを閉じます。
+
+- ペインは、`seat_runner.py` と同じ順に各クライアントのコマンドを探します。
+- セッション開始フックが受け付けない形のモデル ID は、リストに出ません。
+- 値が空のときは、既定値の席が並びます。
+- 入力欄のない画面 (モバイルのアプリなど) には **Filter** が出ません。
+
+### `/config` かシェルで変える
+
+Claude Code の `/config` パネルで **External models** の行を編集します。シェルからは次のように変えます。
 
 	```sh
 	echo '{"external_models": "opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3, cursor:grok-4.7-medium"}' |
 	  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
 	```
-
-変更は次に始まるセッションから効きます。値を空にすると既定値に戻ります。3 つの形のどれにも当たらないエントリが 1 つでもあると、セッション開始フックがエラーで止まります。たとえば、`pi:grok-4.7` のように `provider/` のない `pi:` のエントリや、`cursor:xai/grok-4.7` のように `provider/` の付いた `cursor:` のエントリです。そのときルールは注入されません。エラーメッセージには、その不正なエントリが入ります。
 
 ## 席の動き方
 
