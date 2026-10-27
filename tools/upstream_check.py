@@ -1,8 +1,8 @@
 """Report what changed upstream in pstack-claude since the last reviewed commit.
 
-Exit codes: 0 when upstream has no commits after the base, 10 when the new
-commits need the owner's review, 11 when they do not (report on stdout for all
-three), 2 on any error (message on stderr).
+Exit codes: 0 when upstream's head is the base, 10 when the range needs the
+owner's review, 11 when it does not (report on stdout for all three), 2 on any
+error (message on stderr).
 """
 
 import argparse
@@ -58,6 +58,7 @@ class Result(IntEnum):
 
 
 class Reason(Enum):
+    BASE_OFF_HISTORY = "履歴外の基点"
     OVERLAP = "重なりの可能性"
     BROKEN_DEPENDENCY = "依存の破損"
     INCOMPLETE_SCAN = "未検査の差分"
@@ -129,6 +130,10 @@ class Report:
     unscanned_paths: tuple[str, ...]
     files_truncated: bool
     roles: RoleCheck
+
+    @property
+    def base_off_history(self) -> bool:
+        return self.status in ("behind", "diverged")
 
     @property
     def commits_truncated(self) -> bool:
@@ -252,6 +257,7 @@ def added_lines(patch: str) -> list[str]:
 def signal_reasons(report: Report) -> tuple[Reason, ...]:
     """Dependency changes are context for the owner and never a reason on their own."""
     checks = {
+        Reason.BASE_OFF_HISTORY: report.base_off_history,
         Reason.OVERLAP: bool(report.overlap_hits),
         Reason.BROKEN_DEPENDENCY: report.roles_broken,
         Reason.INCOMPLETE_SCAN: report.scan_incomplete,
@@ -260,7 +266,7 @@ def signal_reasons(report: Report) -> tuple[Reason, ...]:
 
 
 def classify(report: Report) -> Result:
-    if report.total_commits == 0:
+    if report.status == "identical":
         return Result.UP_TO_DATE
     return Result.SIGNAL if signal_reasons(report) else Result.QUIET
 
@@ -277,7 +283,7 @@ def render_markdown(report: Report) -> str:
     ]
 
     notes = []
-    if report.status in ("behind", "diverged"):
+    if report.base_off_history:
         notes.append(
             f"基点 `{base7}` は `{report.branch}` の履歴にありません（status: {report.status}）。"
             "上流で履歴が書き換えられた可能性があります。"
@@ -455,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         dest="advance_on",
         action="store_const",
         const=frozenset({Result.QUIET, Result.SIGNAL}),
-        help="set reviewed to head whenever there are new commits",
+        help="set reviewed to head unless head already is the base",
     )
     args = parser.parse_args(argv)
 
