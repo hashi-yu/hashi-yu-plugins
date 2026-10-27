@@ -296,6 +296,20 @@ test('a stopped record with an open Operator task reads 中止, not 判断待ち
   }
 })
 
+test('a playbook name that ends in skill, and a heading that goes on after playbook, keep the whole name, on terminal and desktop', async ($, on) => {
+  world(on, {
+    'skill.todo.md': record('pstack 一式を入れる', '2026-10-27 10:00').replace('(Investigation playbook)', '(Authoring or modifying a skill playbook)'),
+    'dirs.todo.md': record('ディレクトリを整理する', '2026-10-27 11:00').replace('(Investigation playbook)', '(Investigation playbook, then a scripted move)'),
+  })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /pstack 一式/)).toMatch(/^ {2}✔ 10:00 {2}pstack 一式を入れる +Authoring or modifying a skill *$/)
+    expect(await shown(ui, /ディレクトリを/)).toMatch(/^ {2}✔ 11:00 {2}ディレクトリを整理する +調査 *$/)
+    await ui.unmount()
+  }
+})
+
 test('a record whose start time is still ahead of the clock keeps each time bar inside its row', async ($, on) => {
   const ahead = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2099-01-01 12:02')
   world(on, { 'track.todo.md': ahead })

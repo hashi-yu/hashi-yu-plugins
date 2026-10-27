@@ -218,7 +218,7 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
   const lines = text.split('\n')
   const heading = lines.find(line => line.startsWith('# '))
   if (heading === undefined) return undefined
-  const workflow = /\(([A-Za-z -]+?) (?:playbook|skill)/.exec(heading)?.[1] ?? '?'
+  const workflow = /\(([A-Za-z -]+) (?:playbook|skill)/.exec(heading)?.[1] ?? '?'
   const title = heading.slice(2).replace(/\s*\([^()]*(?:playbook|skill)[^()]*\)\s*$/, '')
   const bodyAt = lines.findIndex(line => line.startsWith('## '))
   const header = bodyAt < 0 ? lines : lines.slice(0, bodyAt)
