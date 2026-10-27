@@ -2,7 +2,7 @@ export type StepInfo = { short: string; what: string }
 export type WorkflowInfo = { name: string; summary: string; steps?: readonly StepInfo[] }
 
 export const WORKFLOWS: Record<string, WorkflowInfo> = {
-  "Feature": {
+  Feature: {
     "name": "機能追加",
     "summary": "新しい機能を作って組み込む",
     "steps": [
