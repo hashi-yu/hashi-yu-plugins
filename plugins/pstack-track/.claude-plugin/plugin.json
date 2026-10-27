@@ -1,6 +1,6 @@
 {
   "name": "pstack-track",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Adds /track, a pane that draws the pstack task in progress from its .audit/*.todo.md checklist: the playbook stage, each round's request and purpose, and what waits on you. A line under the prompt names the task and its stage. A SessionStart hook teaches Claude the record format the pane reads.",
   "author": {
     "name": "hashi-yu",

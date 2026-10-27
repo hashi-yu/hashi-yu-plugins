@@ -6,6 +6,7 @@ const ROOT = '/proj'
 const AUDIT = `${ROOT}/.audit`
 const SURFACES = ['terminal', 'desktop'] as const
 const NOW = new Date(2026, 9, 27, 18, 0).getTime()
+const TICK_MS = 3000
 
 const PANE = {
   plugin: 'pstack-track',
@@ -54,6 +55,15 @@ const TWO_ROUNDS = `# 作業の見える化 /track の試作 (Prototype playbook
 - [ ] Operator: 詳しい表示を見て判断する
 `
 
+const NOTED = TWO_ROUNDS.replace('- [x] 日本語の見出しと凡例を足す', '- [x] 日本語の見出しと凡例を足す\n  見出しは「いま」と「次」にした')
+const THREE_ROUNDS = `${NOTED}
+### 第 3 回 12:20
+依頼: 回ごとのやることを分けて見せる
+- [ ] 押した回のやることだけを出す
+  ほかの回のやることは畳む
+- [ ] Operator: 回を切り替えて判断する
+`
+
 const NO_ROUNDS = `# 外部モデルを選択式にできるかの調査 (Investigation playbook)
 目的: config で外部モデルを一覧から選べるかを調べる
 開始: 2026-10-27 09:44
@@ -82,7 +92,7 @@ const record = (title: string, start: string, { open = false, stopped = false } 
 
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
-  mock.clock(on, { now: NOW })
+  const clock = mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -99,7 +109,7 @@ function world(on: On, records: Record<string, string>) {
     status.push(e.text)
     return { value: undefined }
   })
-  return { status }
+  return { status, clock }
 }
 
 async function openTrack($: Engine) {
@@ -162,6 +172,25 @@ test('pressing a task with a note opens the note, and pressing it again closes i
     await ui.press({ key: 'task-1-1' })
     expect(await shown(ui, /│/)).toBeUndefined()
     await ui.press({ key: 'round-2' })
+    await ui.unmount()
+  }
+})
+
+test('a note opened on the latest round closes when the next round opens, on terminal and desktop', async ($, on) => {
+  const records = { 'track.todo.md': NOTED }
+  const { clock } = world(on, records)
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'task-2-0' })
+    expect(await shown(ui, /│/)).toContain('│ 見出しは「いま」と「次」にした')
+    records['track.todo.md'] = THREE_ROUNDS
+    await clock.advance(TICK_MS)
+    expect(await keys(ui, 'task-')).toEqual(['task-3-0', 'task-3-1'])
+    expect(await shown(ui, /│/)).toBeUndefined()
+    await ui.press({ key: 'round-3' })
+    records['track.todo.md'] = NOTED
+    await clock.advance(TICK_MS)
     await ui.unmount()
   }
 })
