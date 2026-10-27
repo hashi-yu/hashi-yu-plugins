@@ -9,7 +9,7 @@ export type Track = {
   purpose: string
   decisions: string[]
   startedAt: number
-  playbook: string
+  workflow: string
   steps: Step[]
   rounds: Round[]
   mtimeMs: number
