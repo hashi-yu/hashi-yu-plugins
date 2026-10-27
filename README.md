@@ -255,6 +255,7 @@ Claude Code のプロンプトで `/track` を実行すると、ペインが開�
 - やることのメモは、そのやることの下に 2 字下げで書きます。あなたの判断を待つやることは `Operator:` で始めます。
 - あなたが直しを頼むと、Claude は新しい周回を始め、作る段階から後の手順のチェックを外します。作る段階は、Prototype と Bug fix では 3 番目、Feature では 4 番目の手順です。レールはその段階に戻ります。
 - あなたがタスクを止めたり、方針を変えてやめたりすると、Claude は `決めたこと:` の行の後に `中止: <理由>` の行を書きます。たとえば `中止: README の手順に切り替えた (readme-setup)` です。残りの手順とやることは、済みにせずに残します。
+- Claude は、Agent ツールの `description` を日本語で書きます。ペインのサブエージェントの一覧には、この文が出ます。
 
 ### skill を直接実行したときの記録
 
@@ -271,6 +272,24 @@ poteto-mode の playbook を通さずに `/pstack:arena`、`/pstack:architect`�
 ```
 
 playbook の手順の中でこれらの skill が動いたときは、記録を別に作りません。その作業は playbook の記録に入ります。`/pstack:how`、`/pstack:why`、`/pstack:interrogate`、`/pstack:tdd` を直接実行したときは、記録を書かないので、ペインにも出ません。
+
+### playbook の名前と段階名
+
+ペインと入力欄の下の行は、playbook と skill の名前を日本語で出し、段階を日本語の短い名前で出します。たとえば Refactoring は「作り替え」と出て、3 番目の段階は「目標」と出ます。名前と段階名は、`plugins/pstack-track/hooks/workflows.ts` の表にあります。表には、pstack 0.9.103 の playbook 23 件と、arena、architect、swarm の 3 つの skill が載っています。Opening a PR には番号付きの手順がないので、名前だけです。
+
+表にない playbook は、英語の名前と段階の番号で出ます。これまでの流れの一覧では、playbook の名前を最大で半角 12 文字分に切ります。
+
+`tools/workflow_check.py` は、この表が pstack と合っているかを調べます。pstack の `skills/` フォルダを渡すと、次の 3 つを確かめます。
+
+- poteto-mode の playbook の一覧にあるすべての playbook と、arena、architect、swarm が、表に日本語の名前を持っている。
+- 表の段階名の数が、playbook のファイルの番号付きの行の数か、skill の `## Phase` の見出しの数と同じ。
+- 番号付きの行がある playbook は、表に段階名を持っている。
+
+```sh
+python3 tools/workflow_check.py ~/.claude/plugins/cache/pstack-claude/pstack/0.9.103/skills
+```
+
+表が合っていれば、件数を 1 行出して終了コード 0 で終わります。合わない点があれば、1 点ごとに 1 行出して終了コード 1 で終わります。フォルダかファイルを読めないとき、表を読めないときは、終了コード 2 です。
 
 ### pstack-track をインストールする
 
@@ -314,6 +333,8 @@ playbook の手順の中でこれらの skill が動いたときは、記録を�
 
 エラーのときの終了コードは 2 です。
 
+続けてワークフローは、上流の既定のブランチを `--depth 1` で取得し、その `plugins/pstack/skills` に `tools/workflow_check.py` を実行します（「playbook の名前と段階名」を参照）。表が合わないと、報告の末尾に「pstack-track の段階名の表」の節を足し、要確認のときと同じく issue を開くか更新します。基点を進めるかどうかは変わりません。終了コードが 2 のときは、ワークフローが失敗します。
+
 ### 要確認の条件
 
 次のどれかに当たると、結果は要確認になります。
@@ -350,7 +371,7 @@ python3 tools/upstream_check.py
 
 ## issue に対応する
 
-1. issue の「判定」に書かれた理由と、その理由の節を読みます。上流の差分も確認します。
+1. issue の「判定」に書かれた理由と、その理由の節を読みます。上流の差分も確認します。「pstack-track の段階名の表」の節があれば、`workflows.ts` の表を直し、「プラグインを更新する」の手順で pstack-track のバージョンを上げます。
 2. 次のどれにするか決めます。
 	- 上流を採用する。上流の機能で足りるなら、このアドオンの該当部分を削除します。
 	- アドオンを直す。上流の変更でルールが合わなくなったら、`external-seats.md` か `seat_runner.py` を直します。この場合は「外部モデルを変える」と同じ手順でバージョンを上げます。
