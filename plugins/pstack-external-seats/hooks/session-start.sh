@@ -11,15 +11,19 @@ if [ ! -r "$rule" ]; then
   exit 1
 fi
 
+entries() {
+  printf '%s' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true
+}
+
 # external_models is a comma-separated list of opencode:provider/model, pi:provider/model,
 # and cursor:model entries. Claude Code exports the option only once the user saves a
-# value, so an unset or empty option falls back to the default declared in plugin.json.
-configured=${CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS:-}
-if [ -z "$configured" ]; then
-  configured=$(sed -n 's/^ *"default": "\(.*\)",\{0,1\}$/\1/p' "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")
+# value, so an unset option, and one with no entries, falls back to the plugin.json default.
+models=$(entries "${CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS:-}")
+if [ -z "$models" ]; then
+  default=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["userConfig"]["external_models"]["default"])' \
+    "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")
+  models=$(entries "$default")
 fi
-models=$(printf '%s' "$configured" | tr ',' '\n' |
-  sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true)
 if [ -z "$models" ]; then
   echo "session-start.sh: no external models configured and no default in plugin.json" >&2
   exit 1

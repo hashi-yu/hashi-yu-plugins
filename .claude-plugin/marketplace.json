@@ -10,7 +10,7 @@
       "name": "pstack-external-seats",
       "source": "./plugins/pstack-external-seats",
       "description": "Adds external model seats, each run on OpenCode, Pi, or the Cursor CLI, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is two free OpenCode models and Grok on the Cursor CLI.",
-      "version": "0.4.0"
+      "version": "0.4.1"
     }
   ]
 }

@@ -9,6 +9,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "pstack-external-seats"
 DEFAULT_MODELS = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())[
     "userConfig"]["external_models"]["default"]
+LISTED_DEFAULT = ", ".join(f"`{m.strip()}`" for m in DEFAULT_MODELS.split(","))
 
 
 def run_hook(plugin_root, models=None):
@@ -26,8 +27,7 @@ class SessionStartHook(unittest.TestCase):
     def test_default_models_are_listed_with_the_runner_path(self):
         result = run_hook(PLUGIN, DEFAULT_MODELS)
         self.assertEqual(result.returncode, 0, result.stderr)
-        listed = ", ".join(f"`{m.strip()}`" for m in DEFAULT_MODELS.split(","))
-        self.assertIn(f"after its Claude entries from the sheet: {listed}.", result.stdout)
+        self.assertIn(f"after its Claude entries from the sheet: {LISTED_DEFAULT}.", result.stdout)
         self.assertIn(f"{PLUGIN}/scripts/seat_runner.py <write|readonly> <entry>", result.stdout)
         self.assertNotIn("{{", result.stdout)
 
@@ -48,13 +48,26 @@ class SessionStartHook(unittest.TestCase):
         self.assertIn("from the sheet: `opencode:opencode/glm-5.3-flash-free`, `pi:opencode-go/kimi-k3`, "
                       "`cursor:grok-4.7-low-fast`.", result.stdout)
 
-    def test_an_empty_or_unset_option_falls_back_to_the_plugin_json_default(self):
-        listed = ", ".join(f"`{m.strip()}`" for m in DEFAULT_MODELS.split(","))
-        for models in ("", None):
+    def test_an_unset_option_or_one_with_no_entries_falls_back_to_the_plugin_json_default(self):
+        for models in ("", None, " ", " , ", ","):
             with self.subTest(models=models):
                 result = run_hook(PLUGIN, models)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"from the sheet: {listed}.", result.stdout)
+                self.assertIn(f"from the sheet: {LISTED_DEFAULT}.", result.stdout)
+
+    def test_the_default_is_external_models_own_when_another_option_has_a_default(self):
+        manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+        manifest["userConfig"] = {
+            "effort": {"type": "string", "title": "Effort", "description": "Effort.", "default": "high"},
+            **manifest["userConfig"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pstack-external-seats"
+            shutil.copytree(PLUGIN, root)
+            (root / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest, indent=2))
+            result = run_hook(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"from the sheet: {LISTED_DEFAULT}.", result.stdout)
 
     def test_an_entry_without_a_provider_stops_the_hook(self):
         result = run_hook(PLUGIN, "pi:opencode-go/grok-4.7, opencode:deepseek")
@@ -86,6 +99,14 @@ class SessionStartHook(unittest.TestCase):
             result = run_hook(root, DEFAULT_MODELS)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"{root}/scripts/seat_runner.py", result.stdout)
+
+
+class Manifests(unittest.TestCase):
+    def test_the_plugin_and_its_marketplace_entry_carry_one_version(self):
+        plugin = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+        marketplace = json.loads((PLUGIN.parent.parent / ".claude-plugin" / "marketplace.json").read_text())
+        entry = next(p for p in marketplace["plugins"] if p["name"] == plugin["name"])
+        self.assertEqual(entry["version"], plugin["version"])
 
 
 if __name__ == "__main__":
