@@ -1,6 +1,6 @@
 # Write the pstack todo record so /track can draw it
 
-The pstack-track plugin adds `/track`, a pane that draws the pstack todo checklist at `.audit/<task-slug>.todo.md`, and a line under the prompt that names the task and its stage. Follow this format only when this session keeps that checklist. The pane focuses on the most recently changed record that has no `中止:` line and still has an unticked step or an open task.
+The pstack-track plugin adds `/track`, a pane that draws the pstack todo checklist at `.audit/<task-slug>.todo.md`, and a line under the prompt that names the task and its stage. Follow this format only when this session keeps that checklist, or when the owner runs `/pstack:arena`, `/pstack:architect`, or `/pstack:swarm` directly (see "Keep a record when the owner runs a skill directly"). The pane focuses on the most recently changed record that has no `中止:` line and still has an unticked step or an open task.
 
 ## Write the heading and header lines
 
@@ -14,7 +14,7 @@ Start the file with the heading, then these four lines:
 決めたこと: 文章でなく図で示す · 全部日本語 · Esc では閉じない
 ```
 
-- Write the task title in Japanese. Keep the playbook name in the parentheses in English, exactly as poteto-mode names it, such as `Feature`, `Prototype`, `Bug fix`, or `Investigation`. The pane maps that name to its stage labels.
+- Write the task title in Japanese. Keep the playbook name in the parentheses in English, exactly as poteto-mode names it, such as `Feature`, `Prototype`, `Bug fix`, or `Investigation`. For a skill run directly, name the skill instead, as the last section shows. The pane maps that name to its stage labels.
 - Write `開始:` as `YYYY-MM-DD HH:MM` in local time. The pane reads each round's time against this date.
 - Join the `決めたこと:` items with ` · `. Add an item when the owner settles a decision.
 
@@ -65,3 +65,30 @@ When the owner stops the task, or changes direction and drops it, write a `中�
 ```
 
 Leave the unfinished steps and tasks unticked. Do not tick them or add `skip:` lines to close the record. The pane then marks the task `✕ 中止` in its list of tasks and never picks it as the current task.
+
+## Keep a record when the owner runs a skill directly
+
+When the owner runs `/pstack:arena`, `/pstack:architect`, or `/pstack:swarm` directly and no playbook record covers the work, keep `.audit/<task-slug>.todo.md` in the same format. Write it when the skill opens its todolist, before the first phase.
+
+End the heading with `(Arena skill)`, `(Architect skill)`, or `(Swarm skill)`. Write the header lines as above. Then copy the skill's phases as numbered steps, in English, in this order:
+
+- Arena: `1. Frame`, `2. Fan out`, `3. Cross-judge`, `4. Pick`, `5. Graft`, `6. Verify`. The arena skill names its phases A to F without numbers. Number them 1 to 6.
+- Architect: `1. Ground`, `2. Sketch`, `3. Agree`, `4. Implement`, `5. Scrap`.
+- Swarm: `1. Frame`, `2. Fan out`, `3. Aggregate`, `4. Report`.
+
+```markdown
+# /track の表示の案を比べる (Arena skill)
+目的: いちばん読みやすい表示の案を選ぶ
+開始: 2026-10-27 17:30
+依頼: /track の表示の案を arena で比べる
+決めたこと: 席は 3 つ
+
+- [x] 1. Frame
+- [ ] 2. Fan out
+- [ ] 3. Cross-judge
+- [ ] 4. Pick
+- [ ] 5. Graft
+- [ ] 6. Verify
+```
+
+Tick and skip the phases as you tick and skip playbook steps. When one of these skills runs inside a playbook step, do not open a second record. The playbook's record covers it.

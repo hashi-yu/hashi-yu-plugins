@@ -69,6 +69,39 @@ const WORKFLOWS: Record<string, WorkflowInfo> = {
   'Autonomous run': { name: '自走', summary: '終わるまで止まらずに進める' },
   Babysit: { name: 'PR の見守り', summary: 'PR をマージできる状態まで運ぶ' },
   Shipping: { name: '出荷', summary: '確かめた変更を順に取り込む' },
+  Arena: {
+    name: 'アリーナ',
+    summary: '同じ課題を複数の席に作らせ、いちばん良い案に良い部分を移す',
+    steps: [
+      { short: '枠組み', what: '課題と採点の基準を決める' },
+      { short: '並列', what: '複数の席に同時に作らせる' },
+      { short: '判定', what: '別のモデルが候補を採点する' },
+      { short: '選定', what: '土台にする候補を選ぶ' },
+      { short: '移植', what: 'ほかの候補の良い部分を移す' },
+      { short: '確認', what: 'できたものを確かめる' },
+    ],
+  },
+  Architect: {
+    name: '設計',
+    summary: '型と構造を先に描き、実装をそれに合わせる',
+    steps: [
+      { short: '調査', what: '関係する仕組みを調べる' },
+      { short: '素描', what: '型と構造の案を複数描く' },
+      { short: '合意', what: '必要なら案を見せて合意する' },
+      { short: '実装', what: '案に合わせて中身を書く' },
+      { short: '破棄', what: '案が合わなければ捨てて描き直す' },
+    ],
+  },
+  Swarm: {
+    name: '並列作業',
+    summary: '多くの作業者に分けて同時に進め、1 つの報告にまとめる',
+    steps: [
+      { short: '枠組み', what: '分け方と担当を決める' },
+      { short: '並列', what: '作業者に同時に進めさせる' },
+      { short: '集約', what: '結果を集めて突き合わせる' },
+      { short: '報告', what: '1 つの報告にまとめる' },
+    ],
+  },
 }
 
 const GLYPH: Record<StepState, string> = { done: '●', skipped: '⊘', current: '◉', todo: '○' }
@@ -185,8 +218,8 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
   const lines = text.split('\n')
   const heading = lines.find(line => line.startsWith('# '))
   if (heading === undefined) return undefined
-  const workflow = /\(([A-Za-z -]+?) playbook/.exec(heading)?.[1] ?? '?'
-  const title = heading.slice(2).replace(/\s*\([^()]*playbook[^()]*\)\s*$/, '')
+  const workflow = /\(([A-Za-z -]+?) (?:playbook|skill)/.exec(heading)?.[1] ?? '?'
+  const title = heading.slice(2).replace(/\s*\([^()]*(?:playbook|skill)[^()]*\)\s*$/, '')
   const bodyAt = lines.findIndex(line => line.startsWith('## '))
   const header = bodyAt < 0 ? lines : lines.slice(0, bodyAt)
   const field = (name: string) => header.find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim()

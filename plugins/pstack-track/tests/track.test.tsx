@@ -90,6 +90,30 @@ const record = (title: string, start: string, { open = false, stopped = false } 
 - [${open ? ' ' : 'x'}] 2. Throughput checkpoint stays one line.
 `
 
+const ARENA = `# 表示の案を 3 つ比べる (Arena skill)
+目的: いちばん読みやすい表示の案を選ぶ
+開始: 2026-10-27 17:30
+依頼: /track の表示の案を arena で比べる
+
+- [x] 1. Frame
+- [x] 2. Fan out
+- [ ] 3. Cross-judge
+- [ ] 4. Pick
+- [ ] 5. Graft
+- [ ] 6. Verify
+`
+
+const SWARM = `# TODO コメントを数える (Swarm skill)
+目的: 残っている TODO の数を場所ごとに知る
+開始: 2026-10-27 17:40
+依頼: TODO コメントを swarm で数える
+
+- [x] 1. Frame
+- [ ] 2. Fan out
+- [ ] 3. Aggregate
+- [ ] 4. Report
+`
+
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
   const clock = mock.clock(on, { now: NOW })
@@ -355,6 +379,30 @@ test('a current task that started two days ago counts its time in days, on termi
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /いまのタスク/)).toMatch(/  10\/25 18:00 開始 · 2日$/)
+    await ui.unmount()
+  }
+})
+
+test('an Arena skill record at phase 3 shows アリーナ, its six stages, and 3/6 段階目, on terminal and desktop', async ($, on) => {
+  const { status } = world(on, { 'arena.todo.md': ARENA })
+  await openTrack($)
+  expect(status.at(-1)).toBe('▶ 表示の案を 3 つ比べる · アリーナ 3/6 段階目 判定 · ⏸ あなたの番')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /段階/)).toBe('  段階        ●枠組み─●並列─◉判定─○選定─○移植─○確認  3/6 段階目')
+    expect(await shown(ui, /^ {2}\S .*表示の案/)).toMatch(/^ {2}▶ 17:30 {2}表示の案を 3 つ比べる +アリーナ +いまここ$/)
+    await ui.unmount()
+  }
+})
+
+test('a Swarm skill record reads 並列作業 in the flow, with no (Swarm skill) on its title, on terminal and desktop', async ($, on) => {
+  world(on, { 'swarm.todo.md': SWARM })
+  await openTrack($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /^TODO コメントを数える$/)).toBeDefined()
+    expect(await shown(ui, /Swarm skill/)).toBeUndefined()
+    expect(await shown(ui, /^ {2}\S .*TODO コメント/)).toMatch(/^ {2}▶ 17:40 {2}TODO コメントを数える +並列作業 +いまここ$/)
     await ui.unmount()
   }
 })
