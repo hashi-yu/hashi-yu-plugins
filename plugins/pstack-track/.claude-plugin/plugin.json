@@ -1,7 +1,7 @@
 {
   "name": "pstack-track",
-  "version": "0.5.0",
-  "description": "Adds /track, a pane that draws the pstack task in progress from its .audit/*.todo.md checklist: the stage of its playbook or skill, each round's request and purpose, and what waits on you. A line under the prompt names the task and its stage. A SessionStart hook teaches Claude the record format the pane reads.",
+  "version": "0.6.0",
+  "description": "Adds /track, a pane that draws the pstack task in progress from its .audit/*.todo.md checklist: the stage of its playbook or skill, each round's request and purpose, and what waits on you. A SessionStart hook teaches Claude the record format the pane reads.",
   "author": {
     "name": "hashi-yu",
     "url": "https://github.com/hashi-yu"
@@ -12,7 +12,6 @@
     "pstack",
     "playbook",
     "progress",
-    "status-line",
     "todo"
   ],
   "types": "./types/index.d.ts"

@@ -133,24 +133,30 @@ const cols = (text: string) => [...text].reduce((n, ch) => n + (/[\u3000-\u9fff\
 
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
+  const reads = { audit: 0 }
   const clock = mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.root', () => ({ value: ROOT }))
   on('agent.list', () => ({ value: [] }))
-  on('fs.list', (_, e) => ({
-    value:
-      e.path === AUDIT
-        ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: NOW, isLink: false }))
-        : [],
-  }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('fs.list', (_, e) => {
+    if (e.path === AUDIT) reads.audit += 1
+    return {
+      value:
+        e.path === AUDIT
+          ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: NOW, isLink: false }))
+          : [],
+    }
+  })
   on('fs.read', (_, e) => ({ value: records[e.path.slice(`${AUDIT}/`.length)] ?? '' }))
   on('ui.status', (_, e) => {
     status.push(e.text)
     return { value: undefined }
   })
-  return { status, clock }
+  return { status, reads, clock }
 }
 
 async function openTrack($: Engine) {
@@ -161,6 +167,11 @@ async function openTrack($: Engine) {
     origin: { kind: 'composer' },
     presentation: { isFullscreen: false, columns: 100 },
   })
+}
+
+async function workATurn($: Engine) {
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
 }
 
 type Ui = Pick<Mounted, 'find' | 'findAll'>
@@ -236,31 +247,24 @@ test('a note opened on the latest round closes when the next round opens, on ter
   }
 })
 
-test('the status line names the task, its round, its stage, and what waits on you', async ($, on) => {
-  const { status } = world(on, { 'track.todo.md': TWO_ROUNDS })
+test('an empty .audit says there is no record and shows no current task, on terminal and desktop', async ($, on) => {
+  world(on, {})
   await openTrack($)
-  expect(status.at(-1)).toBe('▶ 作業の見える化 /track の試作 · 試作 第 2 回 5/6 段階目 確認 · ⏸ あなたの判断待ち 1')
-})
-
-test('an empty .audit says there is no record and clears the status line, on terminal and desktop', async ($, on) => {
-  const { status } = world(on, {})
-  await openTrack($)
-  expect(status).not.toHaveLength(0)
-  expect(status.at(-1)).toBeUndefined()
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /がありません/)).toBe('◇ /proj/.audit に作業の記録 (*.todo.md) がありません')
+    expect(await shown(ui, /^▶ いまのタスク/)).toBeUndefined()
     await ui.unmount()
   }
 })
 
 test('a record with no round sections still shows its stage and tasks, on terminal and desktop', async ($, on) => {
-  const { status } = world(on, { 'picker.todo.md': NO_ROUNDS })
+  world(on, { 'picker.todo.md': NO_ROUNDS })
   await openTrack($)
-  expect(status.at(-1)).toBe('▶ 外部モデルを選択式にできるかの調査 · 調査 3/4 段階目 回答 · ⏸ あなたの番')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /段階/)).toBe('  段階        ●調査─●見積─◉回答─○推敲  3/4 段階目')
+    expect(await shown(ui, /^ {2}いま/)).toMatch(/^ {2}いま +◉ 回答 /)
     expect(await shown(ui, /全体/)).toBe('  全体      ┃ 目的  config で外部モデルを一覧から選べるかを調べる')
     expect(await keys(ui, 'round-')).toEqual([])
     expect(await keys(ui, 'task-')).toEqual(['task-1-0', 'task-1-1'])
@@ -287,12 +291,12 @@ test('a round that opens past midnight starts its time bar after the round befor
 })
 
 test('a stopped record with steps and tasks left is not the current task and reads ✕ 中止 with a struck title, on terminal and desktop', async ($, on) => {
-  const { status } = world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
+  world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
   await openTrack($)
-  expect(status.at(-1)).toBe('pstack ✔ 進行中のタスクはありません · ⏸ あなたの番')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /進行中のタスクはありません/)).toBe('✔ 進行中のタスクはありません')
+    expect(await shown(ui, /^▶ いまのタスク/)).toBeUndefined()
     expect(await shown(ui, /^ {2}\S 09:44 {2}外部モデル/)).toMatch(/^ {2}✕ 09:44 {2}外部モデルを選択式にできるかの調査 +調査 +中止$/)
     const title = await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ })
     expect(title?.props.strikethrough).toBe(true)
@@ -300,12 +304,13 @@ test('a stopped record with steps and tasks left is not the current task and rea
   }
 })
 
-test('a stopped record with an open Operator task reads 中止, not 判断待ち, and is left out of the status line count, on terminal and desktop', async ($, on) => {
-  const { status } = world(on, { 'picker.todo.md': NO_ROUNDS, 'track.todo.md': STOPPED_TWO_ROUNDS })
+test('a stopped record with an open Operator task reads 中止, not 判断待ち, and does not take the current task, on terminal and desktop', async ($, on) => {
+  world(on, { 'track.todo.md': STOPPED_TWO_ROUNDS, 'picker.todo.md': NO_ROUNDS })
   await openTrack($)
-  expect(status.at(-1)).toBe('▶ 外部モデルを選択式にできるかの調査 · 調査 3/4 段階目 回答 · ⏸ あなたの番')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await shown(ui, /^▶ いまのタスク/)).toContain('外部モデルを選択式にできるかの調査')
+    expect(await shown(ui, /^⏸ あなたの判断待ち/)).toBeUndefined()
     const row = await shown(ui, /^ {2}\S 12:02 {2}作業の見える化/)
     expect(row).toMatch(/ 中止$/)
     expect(row).not.toContain('判断待ち')
@@ -401,12 +406,12 @@ test('a current task that started two days ago counts its time in days, on termi
 })
 
 test('an Arena skill record at phase 3 shows アリーナ, its six stages, and 3/6 段階目, on terminal and desktop', async ($, on) => {
-  const { status } = world(on, { 'arena.todo.md': ARENA })
+  world(on, { 'arena.todo.md': ARENA })
   await openTrack($)
-  expect(status.at(-1)).toBe('▶ 表示の案を 3 つ比べる · アリーナ 3/6 段階目 判定 · ⏸ あなたの番')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /段階/)).toBe('  段階        ●枠組み─●並列─◉判定─○選定─○移植─○確認  3/6 段階目')
+    expect(await shown(ui, /^ {2}いま/)).toMatch(/^ {2}いま +◉ 判定 /)
     expect(await shown(ui, /^ {2}\S .*表示の案/)).toMatch(/^ {2}▶ 17:30 {2}表示の案を 3 つ比べる +アリーナ +いまここ$/)
     await ui.unmount()
   }
@@ -424,13 +429,13 @@ test('a Swarm skill record reads 並列作業 in the flow, with no (Swarm skill)
   }
 })
 
-test('a Refactoring record at step 3 shows 作り替え and its step-3 label in the rail and the status line, on terminal and desktop', async ($, on) => {
-  const { status } = world(on, { 'refactor.todo.md': REFACTORING })
+test('a Refactoring record at step 3 shows 作り替え and its step-3 label in the rail and the いま row, on terminal and desktop', async ($, on) => {
+  world(on, { 'refactor.todo.md': REFACTORING })
   await openTrack($)
-  expect(status.at(-1)).toBe('▶ 表の読み込みを分ける · 作り替え 3/8 段階目 目標 · ⏸ あなたの番')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /段階/)).toBe('  段階        ●固定─●構造─◉目標─○削除─○移行─○確認─○評価─○整理  3/8 段階目')
+    expect(await shown(ui, /^ {2}いま/)).toMatch(/^ {2}いま +◉ 目標 /)
     expect(await shown(ui, /^ {2}\S .*表の読み込み/)).toMatch(/^ {2}▶ 17:50 {2}表の読み込みを分ける +作り替え +いまここ$/)
     await ui.unmount()
   }
@@ -461,4 +466,27 @@ test('a stopped record whose workflow name is long keeps 中止 inside its flow 
     expect(cols(row)).toBeLessThanOrEqual(60)
     await ui.unmount()
   }
+})
+
+test('the plugin never draws a status line, with /track open, across ticks and a turn', async ($, on) => {
+  const { status, clock } = world(on, { 'track.todo.md': TWO_ROUNDS })
+  await openTrack($)
+  await clock.advance(TICK_MS * 3)
+  await workATurn($)
+  await clock.advance(TICK_MS)
+  expect(status).toEqual([])
+})
+
+test('before /track opens, ticks and a turn do not read .audit again, and once it opens each tick reads it', async ($, on) => {
+  const { reads, clock } = world(on, { 'track.todo.md': TWO_ROUNDS })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const atStart = reads.audit
+  await clock.advance(TICK_MS * 3)
+  await workATurn($)
+  await clock.advance(TICK_MS * 3)
+  expect(reads.audit).toBe(atStart)
+  await openTrack($)
+  const opened = reads.audit
+  await clock.advance(TICK_MS * 3)
+  expect(reads.audit).toBe(opened + 3)
 })
