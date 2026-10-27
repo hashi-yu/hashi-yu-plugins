@@ -12,9 +12,9 @@ const BAR = 20
 const DAY_MS = 24 * 60 * 60 * 1000
 
 type StepInfo = { short: string; what: string }
-type PlaybookInfo = { name: string; summary: string; steps?: readonly StepInfo[] }
+type WorkflowInfo = { name: string; summary: string; steps?: readonly StepInfo[] }
 
-const PLAYBOOKS: Record<string, PlaybookInfo> = {
+const WORKFLOWS: Record<string, WorkflowInfo> = {
   Feature: {
     name: '機能追加',
     summary: '新しい機能を作って組み込む',
@@ -69,6 +69,39 @@ const PLAYBOOKS: Record<string, PlaybookInfo> = {
   'Autonomous run': { name: '自走', summary: '終わるまで止まらずに進める' },
   Babysit: { name: 'PR の見守り', summary: 'PR をマージできる状態まで運ぶ' },
   Shipping: { name: '出荷', summary: '確かめた変更を順に取り込む' },
+  Arena: {
+    name: 'アリーナ',
+    summary: '同じ課題を複数の席に作らせ、いちばん良い案に良い部分を移す',
+    steps: [
+      { short: '枠組み', what: '課題と採点の基準を決める' },
+      { short: '並列', what: '複数の席に同時に作らせる' },
+      { short: '判定', what: '別のモデルが候補を採点する' },
+      { short: '選定', what: '土台にする候補を選ぶ' },
+      { short: '移植', what: 'ほかの候補の良い部分を移す' },
+      { short: '確認', what: 'できたものを確かめる' },
+    ],
+  },
+  Architect: {
+    name: '設計',
+    summary: '型と構造を先に描き、実装をそれに合わせる',
+    steps: [
+      { short: '調査', what: '関係する仕組みを調べる' },
+      { short: '素描', what: '型と構造の案を複数描く' },
+      { short: '合意', what: '必要なら案を見せて合意する' },
+      { short: '実装', what: '案に合わせて中身を書く' },
+      { short: '破棄', what: '案が合わなければ捨てて描き直す' },
+    ],
+  },
+  Swarm: {
+    name: '並列作業',
+    summary: '多くの作業者に分けて同時に進め、1 つの報告にまとめる',
+    steps: [
+      { short: '枠組み', what: '分け方と担当を決める' },
+      { short: '並列', what: '作業者に同時に進めさせる' },
+      { short: '集約', what: '結果を集めて突き合わせる' },
+      { short: '報告', what: '1 つの報告にまとめる' },
+    ],
+  },
 }
 
 const GLYPH: Record<StepState, string> = { done: '●', skipped: '⊘', current: '◉', todo: '○' }
@@ -81,7 +114,7 @@ const SPACINGS: readonly { id: Spacing; name: string }[] = [
   { id: 'none', name: '詰める' },
 ]
 
-const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { shape: 'tracks-7' })
+const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { shape: 'tracks-8' })
 const stages = atom({ plugin: 'pstack-track', key: 'stages' } as const, {}, { shape: 'stages-2' })
 const pick = atom({ plugin: 'pstack-track', key: 'pick' } as const, NO_PICK, { shape: 'pick-2' })
 const spacingAtom = atom({ plugin: 'pstack-track', key: 'spacing' } as const, 'blank' as Spacing, { shape: 'spacing-1' })
@@ -164,9 +197,9 @@ function mmdd(ms: number): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
 }
 
-const stepInfo = (playbook: string, i: number): StepInfo =>
-  PLAYBOOKS[playbook]?.steps?.[i] ?? { short: String(i + 1), what: '' }
-const playbookName = (playbook: string) => PLAYBOOKS[playbook]?.name ?? playbook
+const stepInfo = (workflow: string, i: number): StepInfo =>
+  WORKFLOWS[workflow]?.steps?.[i] ?? { short: String(i + 1), what: '' }
+const workflowName = (workflow: string) => WORKFLOWS[workflow]?.name ?? workflow
 const cursorOf = (track: Track) => track.steps.findIndex(step => step.state === 'current')
 const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
 const openOf = (tasks: Task[]) => tasks.filter(task => !task.done)
@@ -185,8 +218,8 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
   const lines = text.split('\n')
   const heading = lines.find(line => line.startsWith('# '))
   if (heading === undefined) return undefined
-  const playbook = /\(([A-Za-z -]+?) playbook/.exec(heading)?.[1] ?? '?'
-  const title = heading.slice(2).replace(/\s*\([^()]*playbook[^()]*\)\s*$/, '')
+  const workflow = /\(([A-Za-z -]+) (?:playbook|skill)/.exec(heading)?.[1] ?? '?'
+  const title = heading.slice(2).replace(/\s*\([^()]*(?:playbook|skill)[^()]*\)\s*$/, '')
   const bodyAt = lines.findIndex(line => line.startsWith('## '))
   const header = bodyAt < 0 ? lines : lines.slice(0, bodyAt)
   const field = (name: string) => header.find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim()
@@ -260,7 +293,7 @@ function parseTrack(file: string, text: string, mtimeMs: number): Track | undefi
       .map(one => one.trim())
       .filter(one => one !== ''),
     startedAt: Number.isNaN(started) ? mtimeMs : started,
-    playbook,
+    workflow,
     steps: parsed,
     rounds,
     mtimeMs,
@@ -292,12 +325,12 @@ function statusText(all: Track[], t: Turn): string | undefined {
   const state = t.working ? '⟳ 作業中' : waitingHere > 0 ? `⏸ あなたの判断待ち ${waitingHere}` : '⏸ あなたの番'
   if (focus === undefined) return `pstack ✔ 進行中のタスクはありません · ${state}`
   const cursor = cursorOf(focus)
-  const stage = cursor >= 0 ? `${roundOf(focus)}${stageOf(focus)} ${stepInfo(focus.playbook, cursor).short}` : '手順は完了'
+  const stage = cursor >= 0 ? `${roundOf(focus)}${stageOf(focus)} ${stepInfo(focus.workflow, cursor).short}` : '手順は完了'
   const others = all
     .filter(track => track !== focus && isActive(track))
     .reduce((n, track) => n + waitingOf(tasksOf(track)).length, 0)
   const rest = others > 0 ? ` (ほかに ${others})` : ''
-  return clip(`▶ ${focus.title} · ${playbookName(focus.playbook)} ${stage} · ${state}${rest}`, STATUS_COLS)
+  return clip(`▶ ${focus.title} · ${workflowName(focus.workflow)} ${stage} · ${state}${rest}`, STATUS_COLS)
 }
 
 async function refresh($: EngineInterface) {
@@ -396,7 +429,7 @@ export const register: Register = on => {
     const rail = (track: Track) =>
       track.steps.map((step, i) => (
         <Text color={COLOR[step.state]} bold={step.state === 'current'}>
-          {`${GLYPH[step.state]}${stepInfo(track.playbook, i).short}`}
+          {`${GLYPH[step.state]}${stepInfo(track.workflow, i).short}`}
           {i < track.steps.length - 1 ? <Text dimColor>─</Text> : ''}
         </Text>
       ))
@@ -419,8 +452,8 @@ export const register: Register = on => {
 
     const current = (track: Track) => {
       const cursor = cursorOf(track)
-      const here = cursor >= 0 ? stepInfo(track.playbook, cursor) : undefined
-      const after = cursor >= 0 && cursor + 1 < track.steps.length ? stepInfo(track.playbook, cursor + 1) : undefined
+      const here = cursor >= 0 ? stepInfo(track.workflow, cursor) : undefined
+      const after = cursor >= 0 && cursor + 1 < track.steps.length ? stepInfo(track.workflow, cursor + 1) : undefined
       const latest = track.rounds[track.rounds.length - 1]!
       const mine = picked.file === track.file
       const chosen = track.rounds.find(round => mine && round.n === picked.round) ?? latest
@@ -608,7 +641,7 @@ export const register: Register = on => {
           <Text dimColor>{`${pad(stamp(track.startedAt), stampCols)}  `}</Text>
           <Text bold={track === focus} strikethrough={track.cancelled !== null}>{title}</Text>
           {' '.repeat(titleCols - cols(title))}
-          <Text dimColor>{`  ${pad(playbookName(track.playbook), 8)}  `}</Text>
+          <Text dimColor>{`  ${pad(workflowName(track.workflow), 8)}  `}</Text>
           <Text color={color}>{note}</Text>
         </Text>
       )
