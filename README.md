@@ -1,10 +1,13 @@
-# pstack-external-seats
+# hashi-yu-plugins
 
-pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足す Claude Code プラグインです。足すモデルは設定項目 `external_models` で決まります（「外部モデルを変える」を参照）。各席は、OpenCode、Pi、Cursor CLI のうち、設定で選んだクライアントで動きます。既定では、OpenCode で動く無料モデル 2 つと、Cursor CLI で動く Grok 1 つです。
+pstack と一緒に使う Claude Code プラグインを 2 つ配る、マーケットプレイス `hashi-yu-plugins` のリポジトリです。
+
+- pstack-external-seats は、pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足します。この文書の大半は、このプラグインの説明です。
+- pstack-track は、pstack の作業状況を `/track` で図にします（「pstack の作業状況を `/track` で見る」を参照）。
+
+pstack-external-seats が足すモデルは、設定項目 `external_models` で決まります（「外部モデルを変える」を参照）。各席は、OpenCode、Pi、Cursor CLI のうち、設定で選んだクライアントで動きます。既定では、OpenCode で動く無料モデル 2 つと、Cursor CLI で動く Grok 1 つです。
 
 pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude)) には手を入れません。本体は `/plugin update` だけで最新版に追従できます。
-
-このリポジトリはマーケットプレイス `hashi-yu-plugins` として、プラグインを 2 つ配ります。この文書の大半は pstack-external-seats の説明です。もう 1 つの pstack-track は、pstack の作業状況を `/track` で図にします（「pstack の作業状況を `/track` で見る」を参照）。
 
 ## しくみ
 
@@ -32,7 +35,7 @@ pstack 本体、外部の席、`/track` をまとめて 1 つのリポジトリ�
 1. マーケットプレイスを追加します。
 
 	```sh
-	claude plugin marketplace add hashi-yu/pstack-external-seats
+	claude plugin marketplace add hashi-yu/hashi-yu-plugins
 	```
 
 2. プラグインをインストールします。
@@ -51,13 +54,13 @@ pstack 本体、外部の席、`/track` をまとめて 1 つのリポジトリ�
 
 この手順で、pstack 本体、外部の席、`/track` の 3 つを、1 つのリポジトリだけで使えるようにします。インストールは `local` スコープで行い、設定は commit されないファイルにだけ書きます。そのため、他の人と共有しているリポジトリでも使えます。
 
-Claude Code のエージェントは、この節を読んで手順 1〜4 を実行できます。対象のリポジトリで「hashi-yu/pstack-external-seats を使って、このリポジトリで pstack を使えるようにして」と頼みます。手順 5 は人が行います。
+Claude Code のエージェントは、この節を読んで手順 1〜4 を実行できます。対象のリポジトリで「hashi-yu/hashi-yu-plugins を使って、このリポジトリで pstack を使えるようにして」と頼みます。手順 5 は人が行います。
 
 1. `claude plugin marketplace list` を実行します。`pstack-claude` と `hashi-yu-plugins` のうち、一覧にないものを追加します。
 
 	```sh
 	claude plugin marketplace add michael-denyer/pstack-claude
-	claude plugin marketplace add hashi-yu/pstack-external-seats
+	claude plugin marketplace add hashi-yu/hashi-yu-plugins
 	```
 
 2. リポジトリのルートで、3 つのプラグインをインストールします。設定は `.claude/settings.local.json` に入ります。すでに入っているプラグインは、何も変えずに終わります。
