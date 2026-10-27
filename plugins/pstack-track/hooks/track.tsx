@@ -8,7 +8,6 @@ import type { StepInfo } from './workflows'
 const PANE = 'pstack-track'
 const AUDIT = '.audit'
 const TICK_MS = 3000
-const STATUS_COLS = 90
 const LABEL_COLS = 14
 const BAR = 20
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -33,7 +32,7 @@ const turn = atom({ plugin: 'pstack-track', key: 'turn' } as const, { working: f
 const now = atom({ plugin: 'pstack-track', key: 'now' } as const, 0)
 const auditDir = atom({ plugin: 'pstack-track', key: 'auditDir' } as const, '')
 
-// A hot reload cancels the old module's timers, so every entry point restarts it when missing.
+// A hot reload cancels the old module's timers, so the pane's entry points restart it when missing.
 let timer: { cancel: () => void } | undefined
 
 const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/
@@ -117,7 +116,6 @@ const waitingOf = (tasks: Task[]) => tasks.filter(task => task.ask && !task.done
 const isActive = (track: Track) =>
   track.cancelled === null && (cursorOf(track) >= 0 || openOf(tasksOf(track)).length > 0)
 const stageOf = (track: Track) => `${cursorOf(track) + 1}/${track.steps.length} 段階目`
-const roundOf = (track: Track) => (track.rounds.length > 1 ? `第 ${track.rounds.length} 回 ` : '')
 const stageKey = (track: Track) => `${track.rounds.length}:${cursorOf(track)}`
 
 function focusOf(all: Track[]): Track | undefined {
@@ -228,21 +226,6 @@ function markStages(all: Track[], marks: Record<string, StageMark>, at: number):
   return next
 }
 
-function statusText(all: Track[], t: Turn): string | undefined {
-  if (all.length === 0) return undefined
-  const focus = focusOf(all)
-  const waitingHere = focus ? waitingOf(tasksOf(focus)).length : 0
-  const state = t.working ? '⟳ 作業中' : waitingHere > 0 ? `⏸ あなたの判断待ち ${waitingHere}` : '⏸ あなたの番'
-  if (focus === undefined) return `pstack ✔ 進行中のタスクはありません · ${state}`
-  const cursor = cursorOf(focus)
-  const stage = cursor >= 0 ? `${roundOf(focus)}${stageOf(focus)} ${stepInfo(focus.workflow, cursor).short}` : '手順は完了'
-  const others = all
-    .filter(track => track !== focus && isActive(track))
-    .reduce((n, track) => n + waitingOf(tasksOf(track)).length, 0)
-  const rest = others > 0 ? ` (ほかに ${others})` : ''
-  return clip(`▶ ${focus.title} · ${workflowName(focus.workflow)} ${stage} · ${state}${rest}`, STATUS_COLS)
-}
-
 async function refresh($: EngineInterface) {
   // The project root, not the cwd: a shell cd inside .audit moved the cwd and hid every file.
   const dir = `${await $.session.root()}/${AUDIT}`
@@ -262,7 +245,6 @@ async function refresh($: EngineInterface) {
   await update($, stages, marks => markStages(parsed, marks, at))
   await update($, workers, () => live)
   await update($, now, () => at)
-  $.ui.status(statusText(parsed, await read($, turn)))
 }
 
 function ensureTimer($: EngineInterface) {
@@ -272,15 +254,11 @@ function ensureTimer($: EngineInterface) {
 async function markTurn($: EngineInterface, working: boolean) {
   const since = await $.clock.now()
   await update($, turn, (): Turn => ({ working, since }))
-  ensureTimer($)
-  await refresh($)
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'track', description: 'pstack がいま何のタスクのどの段階にいるかを図で表示する' })
-    ensureTimer($)
-    void refresh($).catch(() => undefined)
     return next(e)
   })
 
