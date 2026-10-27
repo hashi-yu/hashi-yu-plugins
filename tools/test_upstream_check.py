@@ -191,6 +191,18 @@ class UpstreamCheckTest(unittest.TestCase):
                 self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
                 self.assertIn(f"`plugins/pstack/models.json` {note}", md)
 
+    def test_base_off_upstream_history_is_a_signal(self):
+        cases = {
+            "diverged": compare_payload([file_change("src/a.txt", "@@ -1 +1 @@\n+x")], status="diverged"),
+            "behind": compare_payload([], commits=[], status="behind"),
+        }
+        for status, payload in cases.items():
+            with self.subTest(status=status):
+                report, md = render(payload)
+                self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
+                self.assertIn("判定: 要確認（履歴外の基点）", md)
+                self.assertIn(f"基点 `{BASE[:7]}` は `main` の履歴にありません（status: {status}）", md)
+
     def test_roles_do_not_matter_without_new_commits(self):
         report, _ = render(compare_payload([], commits=[], status="identical"), uc.check_roles(None, CONFIG))
         self.assertEqual(uc.classify(report), uc.Result.UP_TO_DATE)
