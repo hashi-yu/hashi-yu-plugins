@@ -74,7 +74,7 @@ const PLAYBOOKS: Record<string, PlaybookInfo> = {
 const GLYPH: Record<StepState, string> = { done: '●', skipped: '⊘', current: '◉', todo: '○' }
 const COLOR: Record<StepState, string> = { done: 'success', skipped: 'inactive', current: 'warning', todo: 'subtle' }
 const WORKER_STATUS: Record<string, string> = { running: '実行中', pending: '準備中', waiting: '待機中' }
-const NO_PICK: Pick = { file: '', round: 0, task: -1 }
+const NO_PICK: Pick = { file: '', round: 'latest', open: null }
 const SPACINGS: readonly { id: Spacing; name: string }[] = [
   { id: 'blank', name: '空行' },
   { id: 'dotted', name: '点線' },
@@ -83,7 +83,7 @@ const SPACINGS: readonly { id: Spacing; name: string }[] = [
 
 const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { shape: 'tracks-7' })
 const stages = atom({ plugin: 'pstack-track', key: 'stages' } as const, {}, { shape: 'stages-2' })
-const pick = atom({ plugin: 'pstack-track', key: 'pick' } as const, NO_PICK, { shape: 'pick-1' })
+const pick = atom({ plugin: 'pstack-track', key: 'pick' } as const, NO_PICK, { shape: 'pick-2' })
 const spacingAtom = atom({ plugin: 'pstack-track', key: 'spacing' } as const, 'blank' as Spacing, { shape: 'spacing-1' })
 const earlierAtom = atom({ plugin: 'pstack-track', key: 'earlier' } as const, false, { shape: 'earlier-1' })
 const workers = atom({ plugin: 'pstack-track', key: 'workers' } as const, [], { shape: 'workers-3' })
@@ -423,10 +423,9 @@ export const register: Register = on => {
       const after = cursor >= 0 && cursor + 1 < track.steps.length ? stepInfo(track.playbook, cursor + 1) : undefined
       const latest = track.rounds[track.rounds.length - 1]!
       const mine = picked.file === track.file
-      // Round 0 means "the latest round", so a pick made on the live round follows it when the next round opens.
       const chosen = track.rounds.find(round => mine && round.n === picked.round) ?? latest
-      const roundId = (round: Round) => (round === latest ? 0 : round.n)
-      const chosenTask = mine && picked.round === roundId(chosen) ? picked.task : -1
+      const roundId = (round: Round) => (round === latest ? 'latest' : round.n)
+      const chosenTask = mine && picked.open?.round === chosen.n ? picked.open.task : -1
       const waiting = waitingOf(tasksOf(track))
       const mark = marks[track.file]
       const multi = track.rounds.length > 1
@@ -489,7 +488,7 @@ export const register: Register = on => {
           <Button
             key={`round-${round.n}`}
             plain
-            onPress={() => update($, pick, (): Pick => ({ file: track.file, round: roundId(round), task: -1 }))}
+            onPress={() => update($, pick, (): Pick => ({ file: track.file, round: roundId(round), open: null }))}
           >
             <Text color={isChosen ? 'claude' : undefined} bold={isChosen}>{`  ${isChosen ? '▸' : ' '} ${pad(`第 ${round.n} 回`, 9)}`}</Text>
             <Text>{' '.repeat(from)}</Text>
@@ -511,7 +510,11 @@ export const register: Register = on => {
               key={`task-${chosen.n}-${i}`}
               plain
               onPress={() =>
-                update($, pick, (): Pick => ({ file: track.file, round: roundId(chosen), task: open ? -1 : i }))
+                update($, pick, (): Pick => ({
+                  file: track.file,
+                  round: roundId(chosen),
+                  open: open ? null : { round: chosen.n, task: i },
+                }))
               }
             >
               <Text color={color}>{`${indent}${glyph} `}</Text>
