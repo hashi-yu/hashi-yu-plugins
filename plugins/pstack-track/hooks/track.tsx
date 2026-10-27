@@ -302,7 +302,7 @@ async function refresh($: EngineInterface) {
   const live: Worker[] = (await $.agent.list())
     .filter(agent => agent.status in WORKER_STATUS)
     .map(agent => ({ description: agent.description, status: agent.status }))
-  const at = Date.now()
+  const at = await $.clock.now()
   await update($, tracks, () => parsed)
   await update($, stages, marks => markStages(parsed, marks, at))
   await update($, workers, () => live)
@@ -315,7 +315,8 @@ function ensureTimer($: EngineInterface) {
 }
 
 async function markTurn($: EngineInterface, working: boolean) {
-  await update($, turn, (): Turn => ({ working, since: Date.now() }))
+  const since = await $.clock.now()
+  await update($, turn, (): Turn => ({ working, since }))
   ensureTimer($)
   await refresh($)
 }

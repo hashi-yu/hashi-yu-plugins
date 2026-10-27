@@ -5,6 +5,7 @@ import type { On } from 'claude-code'
 const ROOT = '/proj'
 const AUDIT = `${ROOT}/.audit`
 const SURFACES = ['terminal', 'desktop'] as const
+const NOW = new Date(2026, 9, 27, 18, 0).getTime()
 
 const PANE = {
   plugin: 'pstack-track',
@@ -74,7 +75,7 @@ const STOPPED_TWO_ROUNDS = TWO_ROUNDS.replace('決めたこと: 文章でなく�
 
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
-  mock.clock(on)
+  mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -83,7 +84,7 @@ function world(on: On, records: Record<string, string>) {
   on('fs.list', (_, e) => ({
     value:
       e.path === AUDIT
-        ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: Date.now(), isLink: false }))
+        ? Object.keys(records).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: NOW, isLink: false }))
         : [],
   }))
   on('fs.read', (_, e) => ({ value: records[e.path.slice(`${AUDIT}/`.length)] ?? '' }))
@@ -193,13 +194,8 @@ test('a record with no round sections still shows its stage and tasks, on termin
   }
 })
 
-// The record starts at 23:00 yesterday, so round 2 at 0:00 opens one hour in, whatever time the test runs.
 test('a round that opens past midnight starts its time bar after the round before it, on terminal and desktop', async ($, on) => {
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000)
-  const day = [yesterday.getFullYear(), yesterday.getMonth() + 1, yesterday.getDate()]
-    .map(n => String(n).padStart(2, '0'))
-    .join('-')
-  const overnight = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', `開始: ${day} 23:00`)
+  const overnight = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2026-10-26 23:00')
     .replace('### 第 1 回 12:02', '### 第 1 回 23:00')
     .replace('### 第 2 回 12:12', '### 第 2 回 0:00')
   world(on, { 'track.todo.md': overnight })
