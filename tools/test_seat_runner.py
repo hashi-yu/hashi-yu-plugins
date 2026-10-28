@@ -13,7 +13,7 @@ RUNNER = (Path(__file__).resolve().parent.parent / "plugins" / "pstack-external-
           / "scripts" / "seat_runner.py")
 
 FAKE = f"""#!{sys.executable}
-import json, os, subprocess, sys, time
+import glob, json, os, subprocess, sys, time
 config_dir = os.environ.get("CURSOR_CONFIG_DIR")
 config_file = os.path.join(config_dir, "cli-config.json") if config_dir else None
 with open(os.environ["FAKE_RECORD"], "w") as f:
@@ -33,14 +33,14 @@ for line in lines:
     sys.stdout.write(line)
     sys.stdout.flush()
 if behavior == "watch-log":
-    log = os.path.join(os.getcwd(), ".seat-events.jsonl")
+    def seen():
+        logs = glob.glob(".seat-events*.jsonl")
+        return open(logs[0]).read() if logs else ""
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if os.path.exists(log) and open(log).read() == "".join(lines):
-            break
+    while time.monotonic() < deadline and seen() != "".join(lines):
         time.sleep(0.05)
     with open(os.environ["FAKE_RECORD"] + ".log-seen", "w") as f:
-        f.write(open(log).read() if os.path.exists(log) else "")
+        f.write(seen())
 if behavior == "hang":
     child = subprocess.Popen(["sleep", "300"])
     with open(os.environ["FAKE_RECORD"] + ".grandchild", "w") as f:
@@ -168,7 +168,7 @@ class SeatRunner(unittest.TestCase):
     def test_opencode_events_are_logged_to_the_workdir(self):
         lines = event("step_start", part={}) + TOOL_EVENT + text_event("done")
         self.run_seat("write", "opencode:opencode/glm-5.3-flash-free", stdout=lines)
-        self.assertEqual((self.workdir / ".seat-events.jsonl").read_text(), lines)
+        self.assertEqual((self.workdir / ".seat-events-opencode-opencode+glm-5.3-flash-free.jsonl").read_text(), lines)
 
     def test_opencode_events_reach_the_log_while_the_seat_still_runs(self):
         lines = event("step_start", part={}) + TOOL_EVENT
@@ -213,7 +213,7 @@ class SeatRunner(unittest.TestCase):
         self.assertEqual(call["pwd_env"], str(self.workdir.resolve()))
         self.assertEqual(call["stdin"], "")
         self.assertIsNone(call["config"])
-        self.assertFalse((self.workdir / ".seat-events.jsonl").exists())
+        self.assertEqual(list(self.workdir.glob(".seat-events*")), [])
 
     def test_pi_readonly_seat_limits_tools_and_session_effort_omits_thinking(self):
         result = self.run_seat("readonly", "pi:opencode-go/grok-4.7", effort="session", stdout="ok\n")
@@ -259,7 +259,7 @@ class SeatRunner(unittest.TestCase):
     def test_cursor_events_are_logged_to_the_workdir(self):
         lines = CURSOR_INIT + CURSOR_DENIED + cursor_result("done")
         self.run_seat("readonly", "cursor:grok-4.7-low-fast", stdout=lines)
-        self.assertEqual((self.workdir / ".seat-events.jsonl").read_text(), lines)
+        self.assertEqual((self.workdir / ".seat-events-cursor-grok-4.7-low-fast.jsonl").read_text(), lines)
 
     def test_cursor_events_reach_the_log_while_the_seat_still_runs(self):
         lines = CURSOR_INIT + CURSOR_DENIED + cursor_result("x")
@@ -378,6 +378,13 @@ class SeatRunner(unittest.TestCase):
                 result = self.run_seat("write", entry)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(entry, result.stderr)
+                self.assertFalse(self.record.exists())
+
+    def test_a_model_id_with_a_plus_exits_2_so_no_two_entries_share_a_log(self):
+        for entry in ("opencode:a/b+c", "opencode:a+b/c"):
+            with self.subTest(entry=entry):
+                result = self.run_seat("readonly", entry)
+                self.assertEqual(result.returncode, 2)
                 self.assertFalse(self.record.exists())
 
     def test_an_unknown_mode_exits_2(self):
