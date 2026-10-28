@@ -1,7 +1,6 @@
 export type StepInfo = { short: string; what: string }
 export type WorkflowInfo = { name: string; summary: string; steps?: readonly StepInfo[] }
 
-// tools/workflow_check.py reads everything after the = as one JSON object.
 export const WORKFLOWS: Record<string, WorkflowInfo> = {
   "Feature": {
     "name": "機能追加",
