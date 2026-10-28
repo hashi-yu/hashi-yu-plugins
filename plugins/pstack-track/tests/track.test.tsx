@@ -128,8 +128,65 @@ const REFACTORING = `# 表の読み込みを分ける (Refactoring playbook)
 - [ ] 8. Rebase into small ordered commits.
 `
 
+const FEATURE = `# 細い幅のペインでレールや凡例が途中で折り返す (Feature playbook)
+目的: 幅 53 桁のペインでも、項目を行の途中で分けない
+開始: 2026-10-27 12:02
+依頼: 右側の細い枠で /track を読めるようにする
+
+- [x] 1. Explore the code.
+- [x] 2. Design the shape.
+  skip: the fix is small.
+- [x] 3. Plan the work.
+- [x] 4. Delegate the change.
+- [ ] 5. Verify on the real surface.
+- [ ] 6. Tidy the commits.
+- [ ] 7. Interrogate the change.
+- [ ] 8. Open a PR.
+
+## Task
+
+### 第 1 回 12:02
+依頼: レールを段階の区切りで折り返す
+- [x] レールを段階ごとに並べる
+
+### 第 2 回 12:12
+依頼: 凡例と見出しも折り返さないようにする
+- [x] 凡例を記号ごとに並べる
+- [ ] Operator: 幅 53 桁のペインで /track を開いて確かめる
+`
+const FEATURE_DONE = FEATURE.replace(/- \[ \] (\d)\./g, '- [x] $1.')
+const FEATURE_STAGES = ['調査', '設計', '段取り', '委任', '確認', '整理', '検証', '公開']
+const LEGEND = [
+  '● 済み',
+  '⊘ 省いた',
+  '◉ いまの段階',
+  '○ これから',
+  '✔ 完了',
+  '▶ いまのタスク',
+  '⏸ あなたの判断待ち',
+  '▷ 途中',
+  '✕ 中止',
+  '□ 残りのやること',
+  '█ 周回にかかった時間',
+  '▸ 押すと開く',
+  '▾ 開いている',
+]
+
 const playbook = (text: string, name: string) => text.replace('(Investigation playbook)', `(${name})`)
 const cols = (text: string) => [...text].reduce((n, ch) => n + (/[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 2 : 1), 0)
+
+type Drawn = { type: string; props: Record<string, unknown>; children?: unknown[] }
+function unwrappedLines(node: unknown): string[] {
+  if (typeof node === 'string') return [node]
+  if (node === null || typeof node !== 'object') return []
+  const { type, props, children = [] } = node as Drawn
+  const kids = children.filter(kid => kid !== null && kid !== false && kid !== undefined && kid !== '')
+  const inline = (kid: unknown) => unwrappedLines(kid).join('')
+  if (type === 'Box' && props.flexDirection === 'column') return kids.flatMap(unwrappedLines)
+  if (type === 'Box') return [kids.map(inline).join(' '.repeat(Number(props.columnGap ?? 0)))]
+  if (type === 'Button' && kids.length === 0) return [String(props.label)]
+  return [kids.map(inline).join('')]
+}
 
 function world(on: On, records: Record<string, string>) {
   const status: (string | undefined)[] = []
@@ -465,6 +522,33 @@ test('a stopped record whose workflow name is long keeps 中止 inside its flow 
     expect(row).toMatch(/^ {2}✕ 09:00 {2}新しい手順の調べもの +Dependency.*… +中止$/)
     expect(cols(row)).toBeLessThanOrEqual(60)
     await ui.unmount()
+  }
+})
+
+test('in a 53-column pane no line runs past the body, so no stage, legend entry, or the title splits, on terminal and desktop', async ($, on) => {
+  const records = { 'feature.todo.md': FEATURE }
+  const { clock } = world(on, records)
+  await openTrack($)
+  await workATurn($)
+  await clock.advance(TICK_MS * 40)
+  for (const [record, state] of [
+    [FEATURE, '5/8 段階目'],
+    [FEATURE_DONE, 'すべて済み'],
+  ] as const) {
+    records['feature.todo.md'] = record
+    await clock.advance(TICK_MS)
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 53 }, surface })
+      const drawn = unwrappedLines(await ui.drawn())
+      expect(drawn.filter(line => cols(line) > 53)).toEqual([])
+      const screen = drawn.join('\n')
+      for (const stage of FEATURE_STAGES) expect(screen).toMatch(new RegExp(`[●⊘◉○]${stage}`))
+      for (const entry of LEGEND) expect(screen).toContain(entry)
+      expect(screen).toContain(`  ${state}`)
+      expect(screen).toContain('pstack の作業状況')
+      expect(screen).toContain('⏸ あなたの番  2分前から')
+      await ui.unmount()
+    }
   }
 })
 

@@ -21,6 +21,16 @@ const SPACINGS: readonly { id: Spacing; name: string }[] = [
   { id: 'dotted', name: '点線' },
   { id: 'none', name: '詰める' },
 ]
+const TITLE = 'pstack の作業状況'
+const CLOSE = '[閉じる]'
+const LEGEND_COLS = 6
+const LEGEND = [
+  ['● 済み', '⊘ 省いた', '◉ いまの段階', '○ これから'],
+  ['✔ 完了', '▶ いまのタスク', '⏸ あなたの判断待ち', '▷ 途中', '✕ 中止', '□ 残りのやること'],
+  ['█ 周回にかかった時間', '▸ 押すと開く', '▾ 開いている'],
+]
+
+type Part = { before: string; text: string; color?: string; bold?: boolean; dimColor?: boolean }
 
 const tracks = atom({ plugin: 'pstack-track', key: 'tracks' } as const, [], { shape: 'tracks-8' })
 const stages = atom({ plugin: 'pstack-track', key: 'stages' } as const, {}, { shape: 'stages-2' })
@@ -53,18 +63,22 @@ function clip(text: string, n: number): string {
   return `${out}…`
 }
 
-function wrap(items: string[], sep: string, width: number, maxLines: number): string[] {
-  const lines: string[] = []
-  let line = ''
-  for (const [i, item] of items.entries()) {
-    const joined = line === '' ? item : `${line}${sep}${item}`
-    if (line !== '' && cols(joined) > width) {
-      if (lines.length === maxLines - 1) return [...lines, clip(`${line}${sep}ほか ${items.length - i} 件`, width)]
-      lines.push(line)
-      line = item
-    } else line = joined
+const lineText = (line: Part[]) => line.map((part, j) => `${j > 0 ? part.before : ''}${part.text}`).join('')
+
+function wrapParts(parts: Part[], width: number, maxLines = Infinity): Part[][] {
+  const lines: Part[][] = []
+  for (const part of parts) {
+    const line = lines[lines.length - 1]
+    if (line !== undefined && cols(lineText([...line, part])) <= width) line.push(part)
+    else lines.push([{ ...part, text: clip(part.text, width) }])
   }
-  return line === '' ? lines : [...lines, clip(line, width)]
+  if (lines.length <= maxLines) return lines
+  const above = lines.slice(0, maxLines - 1)
+  const shownAbove = above.flat().length
+  const more = (shown: number): Part => ({ before: parts[shown]!.before, text: `ほか ${parts.length - shown} 件` })
+  let last = lines[maxLines - 1]!
+  while (last.length > 0 && cols(lineText([...last, more(shownAbove + last.length)])) > width) last = last.slice(0, -1)
+  return [...above, [...last, more(shownAbove + last.length)]]
 }
 
 // Breaks after a 、。or space in the back two thirds of the line when there is one, so a word is not split in two.
@@ -314,11 +328,16 @@ export const register: Register = on => {
         <Text key={`gap-${key}`} color="inactive">{`  ${'┈'.repeat(Math.min(width - 4, 70))}`}</Text>
       ) : null
 
-    const rail = (track: Track) =>
-      track.steps.map((step, i) => (
-        <Text color={COLOR[step.state]} bold={step.state === 'current'}>
-          {`${GLYPH[step.state]}${stepInfo(track.workflow, i).short}`}
-          {i < track.steps.length - 1 ? <Text dimColor>─</Text> : ''}
+    const wrappedRow = (name: string, parts: Part[], maxLines?: number) =>
+      wrapParts(parts, valueCols, maxLines).map((line, k) => (
+        <Text>
+          {k === 0 ? label(name) : indent}
+          {line.map((part, j) => (
+            <Text color={part.color} bold={part.bold} dimColor={part.dimColor}>
+              {part.text}
+              {j < line.length - 1 ? <Text dimColor>{line[j + 1]?.before}</Text> : ''}
+            </Text>
+          ))}
         </Text>
       ))
 
@@ -332,11 +351,12 @@ export const register: Register = on => {
       )
     }
 
-    const status = t.working ? (
-      <Text color="warning" bold>{`⟳ Claude が作業中${t.since ? `  ${ago(at - t.since)}` : ''}`}</Text>
-    ) : (
-      <Text color="success" bold>{`⏸ あなたの番${t.since ? `  ${ago(at - t.since)}前から` : ''}`}</Text>
-    )
+    const statusText = t.working
+      ? `⟳ Claude が作業中${t.since ? `  ${ago(at - t.since)}` : ''}`
+      : `⏸ あなたの番${t.since ? `  ${ago(at - t.since)}前から` : ''}`
+    const status = <Text color={t.working ? 'warning' : 'success'} bold>{statusText}</Text>
+    const spacingLabel = `[間隔 ${SPACINGS.find(one => one.id === spacing)?.name ?? ''} ⇄]`
+    const statusAlone = cols([TITLE, statusText, spacingLabel, CLOSE].join('  ')) > width
 
     const current = (track: Track) => {
       const cursor = cursorOf(track)
@@ -355,20 +375,38 @@ export const register: Register = on => {
       // The times come from a hand-written record and can fall outside start..now, which would draw a bar past its columns.
       const column = (ms: number) =>
         Math.min(ganttCols, Math.max(0, Math.round((ganttCols * (ms - track.startedAt)) / span)))
-      const nextRow =
-        waiting.length > 0 ? (
-          <Text>
-            <Text color="warning" bold>⏸ あなたの判断待ち</Text>
-            {`  ${clip(waiting[0]?.text ?? '', valueCols - 20)}`}
-          </Text>
-        ) : after !== undefined ? (
-          <Text>
-            <Text color="subtle">{`○ ${after.short}`}</Text>
-            <Text dimColor>{`  ${after.what}`}</Text>
-          </Text>
-        ) : (
-          <Text color="success">✔ この段階で完了</Text>
-        )
+      const railParts: Part[] = [
+        ...(multi ? [{ before: '', text: `第 ${track.rounds.length} 回`, bold: true, color: 'claude' }] : []),
+        ...track.steps.map((step, i) => ({
+          before: i > 0 ? '─' : '  ',
+          text: `${GLYPH[step.state]}${stepInfo(track.workflow, i).short}`,
+          color: COLOR[step.state],
+          bold: step.state === 'current',
+        })),
+        { before: '  ', text: cursor >= 0 ? stageOf(track) : 'すべて済み', dimColor: true },
+      ]
+      const hereParts: Part[] =
+        here !== undefined
+          ? [
+              { before: '', text: `◉ ${here.short}`, color: 'warning', bold: true },
+              { before: '  ', text: here.what },
+              ...(mark ? [{ before: '   ', text: `この段階 ${ago(at - mark.since)}${mark.exact ? '' : '以上'}`, dimColor: true }] : []),
+            ]
+          : [{ before: '', text: '✔ 手順はすべて済み', color: 'success' }]
+      const nextParts: Part[] =
+        waiting.length > 0
+          ? [
+              { before: '', text: '⏸ あなたの判断待ち', color: 'warning', bold: true },
+              { before: '  ', text: clip(waiting[0]?.text ?? '', valueCols - 20) },
+            ]
+          : after !== undefined
+            ? [
+                { before: '', text: `○ ${after.short}`, color: 'subtle' },
+                { before: '  ', text: after.what, dimColor: true },
+              ]
+            : [{ before: '', text: '✔ この段階で完了', color: 'success' }]
+      const heading = '▶ いまのタスク  '
+      const begun = `  ${stamp(track.startedAt)} 開始 · ${ago(at - track.startedAt)}`
 
       const scopeCols = LABEL_COLS - 2
       const kindCols = 6
@@ -453,41 +491,17 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Text>
-            <Text bold color="suggestion">{'▶ いまのタスク  '}</Text>
-            <Text bold>{clip(track.title, width - 34)}</Text>
-            <Text dimColor>{`  ${stamp(track.startedAt)} 開始 · ${ago(at - track.startedAt)}`}</Text>
+            <Text bold color="suggestion">{heading}</Text>
+            <Text bold>{clip(track.title, width - cols(heading) - cols(begun))}</Text>
+            <Text dimColor>{begun}</Text>
           </Text>
-          <Text>
-            {label('段階')}
-            {multi && <Text bold color="claude">{`第 ${track.rounds.length} 回  `}</Text>}
-            {rail(track)}
-            <Text dimColor>{cursor >= 0 ? `  ${stageOf(track)}` : '  すべて済み'}</Text>
-          </Text>
-          <Text>
-            {label('いま')}
-            {here !== undefined ? (
-              <Text>
-                <Text color="warning" bold>{`◉ ${here.short}`}</Text>
-                {`  ${here.what}`}
-                <Text dimColor>{mark ? `   この段階 ${ago(at - mark.since)}${mark.exact ? '' : '以上'}` : ''}</Text>
-              </Text>
-            ) : (
-              <Text color="success">✔ 手順はすべて済み</Text>
-            )}
-          </Text>
-          <Text>
-            {label('次')}
-            {nextRow}
-          </Text>
+          {wrappedRow('段階', railParts)}
+          {wrappedRow('いま', hereParts)}
+          {wrappedRow('次', nextParts)}
           {gap('goal')}
           {goals}
           {track.decisions.length > 0 && gap('decided')}
-          {wrap(track.decisions, ' · ', valueCols, 2).map((line, i) => (
-            <Text>
-              {i === 0 ? label('決めたこと') : indent}
-              {line}
-            </Text>
-          ))}
+          {wrappedRow('決めたこと', track.decisions.map(text => ({ before: ' · ', text })), 2)}
           {multi && gap('rounds')}
           {multi && (
             <Text>
@@ -538,13 +552,13 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Box columnGap={2}>
-          <Text bold>pstack の作業状況</Text>
-          {status}
+          <Text bold>{TITLE}</Text>
+          {!statusAlone && status}
           <Button
             key="spacing"
             plain
             dimColor
-            label={`[間隔 ${SPACINGS.find(one => one.id === spacing)?.name ?? ''} ⇄]`}
+            label={spacingLabel}
             onPress={() =>
               update($, spacingAtom, (s): Spacing => {
                 const i = SPACINGS.findIndex(one => one.id === s)
@@ -552,8 +566,9 @@ export const register: Register = on => {
               })
             }
           />
-          <Button key="close" plain dimColor label="[閉じる]" onPress={() => $.ui.close({ id: PANE })} />
+          <Button key="close" plain dimColor label={CLOSE} onPress={() => $.ui.close({ id: PANE })} />
         </Box>
+        {statusAlone && status}
         {all.length === 0 && <Text dimColor>{`◇ ${looked || AUDIT} に作業の記録 (*.todo.md) がありません`}</Text>}
         {all.length > 0 && rule}
         {all.length > 0 && (focus ? current(focus) : <Text color="success">✔ 進行中のタスクはありません</Text>)}
@@ -574,12 +589,16 @@ export const register: Register = on => {
         )}
         {flow.map(flowRow)}
         {rule}
-        <Text dimColor>記号  ● 済み  ⊘ 省いた  ◉ いまの段階  ○ これから</Text>
-        <Text dimColor>      ✔ 完了  ▶ いまのタスク  ⏸ あなたの判断待ち  ▷ 途中  ✕ 中止  □ 残りのやること</Text>
-        <Text dimColor>      █ 周回にかかった時間  ▸ 押すと開く  ▾ 開いている</Text>
-        <Text dimColor>周回とやることは、矢印キーで選んで Enter か、クリックで開きます。</Text>
-        <Text dimColor>{`3 秒ごとに自動で更新します。記録の最終更新は ${lastEdit ? `${ago(at - lastEdit)}前` : 'まだありません'}。`}</Text>
-        <Text dimColor>Esc で入力欄に戻っても、この表示は残ります。</Text>
+        {LEGEND.flatMap(group => wrapParts(group.map(text => ({ before: '  ', text })), width - LEGEND_COLS)).map((line, i) => (
+          <Text dimColor>{`${pad(i === 0 ? '記号' : '', LEGEND_COLS)}${lineText(line)}`}</Text>
+        ))}
+        {[
+          '周回とやることは、矢印キーで選んで Enter か、クリックで開きます。',
+          `3 秒ごとに自動で更新します。記録の最終更新は ${lastEdit ? `${ago(at - lastEdit)}前` : 'まだありません'}。`,
+          'Esc で入力欄に戻っても、この表示は残ります。',
+        ]
+          .flatMap(text => wrapText(text, width, 3))
+          .map(line => <Text dimColor>{line}</Text>)}
       </Box>
     )
   })
