@@ -266,6 +266,17 @@ class SeatRunner(unittest.TestCase):
         self.run_seat("write", "cursor:grok-4.7-high", stdout=lines, behavior="watch-log")
         self.assertEqual(Path(str(self.record) + ".log-seen").read_text(), lines)
 
+    def test_two_seats_in_one_workdir_each_log_to_their_own_file(self):
+        opencode_lines = event("step_start", part={}) + text_event("opencode done")
+        cursor_lines = CURSOR_INIT + CURSOR_DENIED + cursor_result("cursor done")
+        self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free", stdout=opencode_lines)
+        self.run_seat("readonly", "cursor:grok-4.7-high", stdout=cursor_lines)
+        logs = {path.name: path.read_text() for path in self.workdir.glob(".seat-events*")}
+        self.assertEqual(logs, {
+            ".seat-events-opencode-opencode+glm-5.3-flash-free.jsonl": opencode_lines,
+            ".seat-events-cursor-grok-4.7-high.jsonl": cursor_lines,
+        })
+
     def test_a_cursor_result_marked_as_an_error_fails(self):
         result = self.run_seat("readonly", "cursor:grok-4.7-high",
                                stdout=CURSOR_INIT + cursor_result("quota exceeded", is_error=True))
