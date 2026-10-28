@@ -317,9 +317,9 @@ python3 tools/workflow_check.py ~/.claude/plugins/cache/pstack-claude/pstack/0.9
 
 | 結果 | 終了コード | 条件 | ワークフローの動き |
 | --- | --- | --- | --- |
-| 新しいコミットなし | 0 | 先頭が `reviewed` から進んでいない。 | 何もしません。 |
-| 要確認 | 10 | 新しいコミットがあり、要確認の条件に 1 つ以上当たる。 | issue を開くか、開いている issue を更新します。 |
-| 確認不要 | 11 | 新しいコミットがあり、要確認の条件に 1 つも当たらない。 | `reviewed` を先頭に進めて push します。 |
+| 新しいコミットなし | 0 | 先頭が `reviewed` と同じ。 | 何もしません。 |
+| 要確認 | 10 | 先頭が `reviewed` と違い、要確認の条件に 1 つ以上当たる。 | issue を開くか、開いている issue を更新します。 |
+| 確認不要 | 11 | 先頭が `reviewed` と違い、要確認の条件に 1 つも当たらない。 | `reviewed` を先頭に進めて push します。 |
 
 エラーのときの終了コードは 2 です。
 
@@ -329,6 +329,7 @@ python3 tools/workflow_check.py ~/.claude/plugins/cache/pstack-claude/pstack/0.9
 
 次のどれかに当たると、結果は要確認になります。
 
+- 履歴外の基点。`reviewed` が上流の `main` の履歴にありません。GitHub の API が返す比較の status が `behind` か `diverged` です。上流で履歴が書き換えられたかもしれません。新しいコミットがなくても要確認になります。この理由には節がありません。報告の冒頭の「注意」と比較リンクで、上流の履歴を確かめます。
 - 重なりの可能性。`overlap_keywords` のどれかが、差分の追加行に出てきました。大文字と小文字は区別しません。上流がこのアドオンと同じ機能を持ち始めたかもしれません。
 - 依存の破損。`roles` に書いたロールのどれかが、上流の先頭の `roles_file` (`plugins/pstack/models.json`) のロール一覧にありません。`roles_file` が上流にないときと、読めないときも依存の破損です。このアドオンのルールは、`roles` のロールのパネルに席を足します。
 - 未検査の差分。GitHub の API がコミット一覧かファイル一覧を上限で切りました。または、差分を返さなかったファイルがあります。検査していない変更に何があるかわからないので、要確認にします。
@@ -372,7 +373,7 @@ python3 tools/upstream_check.py
 	python3 tools/upstream_check.py --mark-reviewed
 	```
 
-	新しいコミットがあれば、`upstream-watch.json` の `reviewed` が実行した時点の上流の先頭に変わります。
+	先頭が `reviewed` と違えば、`upstream-watch.json` の `reviewed` が実行した時点の上流の先頭に変わります。
 
 4. 表示された範囲の終わりが issue の範囲の終わりと違うときは、issue の後に上流が進んでいます。増えたコミットも、表示された報告で確認します。
 5. `upstream-watch.json` をコミットして push します。
