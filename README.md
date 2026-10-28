@@ -162,7 +162,7 @@ Claude Code の `/config` パネルで **External models** の行を編集しま
 | 実行するコマンド | `opencode run --standalone --format json`。席ごとに専用のサーバーを起動するので、手元で使っている OpenCode のセッションには触りません。 | `pi -p --no-session --no-context-files` | `cursor-agent -p --output-format stream-json --force --trust --workspace <workdir>` |
 | `readonly` の席が使えるツール | `read`、`glob`、`grep`、`skill` | `read`、`grep`、`find`、`ls` | Write、Shell、WebFetch、Mcp を拒否した残り。ファイルの読み取りはできます。 |
 | 推論の強さ (`<effort>`) | 無視します。OpenCode のモデルごとの推論の段階名を確かめていないためです。 | `--thinking` に渡します。`session` のときは渡しません。 | 無視します。推論の強さはモデル ID で選びます。 |
-| 進み具合のログ | 作業ディレクトリの `.seat-events.jsonl` | なし | 作業ディレクトリの `.seat-events.jsonl` |
+| 進み具合のログ | 作業ディレクトリの `.seat-events-opencode-<model>.jsonl` | なし | 作業ディレクトリの `.seat-events-cursor-<model>.jsonl` |
 
 どの席も、標準入力は空です。`write` の席は許可の確認なしで動くので、席ごとに専用の worktree か出力ディレクトリを渡します。
 
@@ -181,13 +181,13 @@ Claude Code の `/config` パネルで **External models** の行を編集しま
 
 ### 進み具合を見る
 
-`opencode:` と `cursor:` の席は、クライアントが出すイベントを 1 行 1 つの JSON で、作業ディレクトリの `.seat-events.jsonl` に届いた順に書きます。席が動いている間にこのファイルを読めば、どのツールを使ったかなど、席の進み具合がわかります。ファイルは席を起動するたびに空から書き直します。`cursor:` の席では、拒否されたツール呼び出しの結果に `permissionDenied` か `writePermissionDenied` が入ります。
+`opencode:` と `cursor:` の席は、クライアントが出すイベントを 1 行 1 つの JSON で、作業ディレクトリの `.seat-events-<runner>-<model>.jsonl` に届いた順に書きます。`<runner>` と `<model>` はエントリの `runner` とモデル ID で、モデル ID の `/` は `+` に置き換えます。たとえば `opencode:opencode/glm-5.3-flash-free` の席は `.seat-events-opencode-opencode+glm-5.3-flash-free.jsonl` に書きます。ファイルはエントリごとに分かれるので、エントリの違う席が同じ作業ディレクトリで動いても、互いのログを消しません。席が動いている間にこのファイルを読めば、どのツールを使ったかなど、席の進み具合がわかります。ファイルは、同じエントリの席を起動するたびに空から書き直します。`cursor:` の席では、拒否されたツール呼び出しの結果に `permissionDenied` か `writePermissionDenied` が入ります。
 
 ```sh
-tail -f <workdir>/.seat-events.jsonl
+tail -f <workdir>/.seat-events-<runner>-<model>.jsonl
 ```
 
-`.seat-events.jsonl` はログです。席の成果物ではないので、取り込みやコミットに含めないでください。
+`.seat-events-*.jsonl` はログです。席の成果物ではないので、取り込みやコミットに含めないでください。
 
 ### 時間切れ
 

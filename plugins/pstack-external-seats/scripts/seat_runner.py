@@ -18,7 +18,6 @@ from pathlib import Path
 ENTRY = re.compile(r"^(?:(opencode|pi):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)|(cursor):([A-Za-z0-9._-]+))$")
 MODES = ("write", "readonly")
 DEFAULT_TIMEOUT = 1800
-EVENTS_FILE = ".seat-events.jsonl"
 
 OPENCODE_AGENTS = {
     "readonly": ("pstack-readonly", {
@@ -93,8 +92,12 @@ def read_pi_output(stdout, _seat):
     return stdout.read(), []
 
 
+def events_file(seat):
+    return seat.workdir / f".seat-events-{seat.runner}-{seat.model.replace('/', '+')}.jsonl"
+
+
 def logged_events(stdout, seat):
-    with open(seat.workdir / EVENTS_FILE, "w") as log:
+    with open(events_file(seat), "w") as log:
         for line in iter(stdout.readline, ""):
             log.write(line)
             log.flush()
