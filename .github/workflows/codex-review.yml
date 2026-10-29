@@ -1,0 +1,400 @@
+name: Codex レビュー
+run-name: codex-review ${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || inputs.pr && format('pr{0} manual', inputs.pr) || 'keep-alive' }}
+
+on:
+  # ワークフローと GITHUB_SHA が既定ブランチのものになるので、PR がこのファイルやプロンプトを書き換えても効かない
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "見直す PR の番号。空なら認証の更新だけを行う"
+        required: false
+        default: ""
+  schedule:
+    - cron: "41 3 * * 1,4"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+env:
+  CODEX_VERSION: "0.163.0"
+  # auth.json の tokens の下の文字列を ::add-mask:: にする。ランナーは値を行ごとにしか伏せないので行に分け、% と CR はコマンドの書き方で書く
+  MASK_TOKENS: '.tokens // {} | .. | strings | split("\n")[] | select(. != "") | "::add-mask::" + (gsub("%"; "%25") | gsub("\r"; "%0D"))'
+  TOKEN_IN_STATE: '[($auth[0], ($ENV.CODEX_AUTH_JSON | fromjson)) | .tokens // {} | .. | strings | select(length >= 20)] as $tokens | any($tokens[]; . as $t | $state | contains($t))'
+
+jobs:
+  codex:
+    if: github.event_name != 'pull_request_target' || ((github.event.action != 'edited' || github.event.changes.base) && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    # auth.json の refresh token は 1 回しか使えないことがあるため、同時に 2 つ動かさない。
+    # job に置くので、上の if で job を飛ばす実行は待っている実行を取り消さない
+    concurrency:
+      group: codex-auth
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 依頼を読む
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
+          EFFORT: ${{ vars.CODEX_REVIEW_EFFORT }}
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require("fs");
+          const { execFileSync } = require("child_process");
+          const fail = msg => { console.log(`::error::${msg}`); process.exit(1); };
+          const repo = process.env.GITHUB_REPOSITORY;
+          const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+          const api = path => {
+            try { return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8" })); }
+            catch { fail(`${path} を読めません`); }
+          };
+          const meta = api(`repos/${repo}`);
+          if (meta.private !== true) fail(`${repo} が private ではないので、ChatGPT のログインを使えません`);
+          const numberOf = {
+            pull_request_target: () => String(event.pull_request.number),
+            workflow_dispatch: () => {
+              const pr = event.inputs?.pr ?? "";
+              if (pr === "") return null;
+              if (!/^[0-9]+$/.test(pr)) fail("入力 pr が PR の番号ではありません");
+              return pr;
+            },
+            schedule: () => null,
+          };
+          const number = (numberOf[process.env.EVENT] ?? fail(`イベント ${process.env.EVENT} には対応していません`))();
+          if (number === null) { fs.appendFileSync(process.env.GITHUB_OUTPUT, "review=false\n"); process.exit(0); }
+          const pull = api(`repos/${repo}/pulls/${number}`);
+          if (pull.state !== "open") fail(`PR #${number} は開いていません`);
+          if (pull.head?.repo?.full_name !== repo) fail(`PR #${number} の HEAD が ${repo} にありません`);
+          if (pull.base?.ref !== meta.default_branch) fail(`PR #${number} の基準ブランチが既定のブランチ（${meta.default_branch}）ではありません`);
+          const req = {
+            request_id: `pr${number}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`,
+            pr: number,
+            head_sha: pull.head.sha,
+            base: pull.base.ref,
+            model: process.env.MODEL ?? "",
+            effort: process.env.EFFORT ?? "",
+          };
+          const rules = { request_id: /^[A-Za-z0-9._-]{1,100}$/, pr: /^[0-9]+$/, head_sha: /^[0-9a-f]{40}$/, base: /^[A-Za-z0-9._\/-]+$/, model: /^[A-Za-z0-9._:-]*$/, effort: /^[A-Za-z0-9_-]*$/ };
+          for (const [k, re] of Object.entries(rules)) if (typeof req[k] !== "string" || !re.test(req[k])) fail(`依頼の ${k} が不正です`);
+          const out = Object.keys(rules).map(k => `${k}=${req[k]}`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, ["review=true", ...out].join("\n") + "\n");
+          JS
+
+      - name: npm のキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: codex-cli-${{ runner.os }}-${{ env.CODEX_VERSION }}
+
+      - name: Codex CLI を入れる
+        run: |
+          npm install -g --prefer-offline --no-audit --no-fund "@openai/codex@$CODEX_VERSION"
+          codex --version
+          # ubuntu 24.04 は非特権のユーザー名前空間を制限しており、Codex のサンドボックス（bubblewrap）が動かない
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: PR の HEAD をチェックアウト
+        if: steps.mode.outputs.review == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.mode.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Codex の認証を戻す
+        env:
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          set -euo pipefail
+          CODEX_HOME="$RUNNER_TEMP/codex-home"
+          echo "CODEX_HOME=$CODEX_HOME" >> "$GITHUB_ENV"
+          umask 077
+          mkdir -p "$CODEX_HOME"
+          if [ -z "$CODEX_AUTH_JSON" ]; then echo "::error::シークレット CODEX_AUTH_JSON がありません"; exit 1; fi
+          printf '%s' "$CODEX_AUTH_JSON" > "$CODEX_HOME/auth.json"
+          printf 'cli_auth_credentials_store = "file"\n' > "$CODEX_HOME/config.toml"
+          if ! jq -e '(.auth_mode // "chatgpt") == "chatgpt" and ((.tokens.refresh_token // "") != "")' "$CODEX_HOME/auth.json" > /dev/null; then
+            echo "::error::CODEX_AUTH_JSON が ChatGPT のログイン（refresh token 付き）の auth.json ではありません"
+            exit 1
+          fi
+          # シークレット全体が伏せられても、その中のトークンは 1 つずつは伏せられない。Codex がトークンを出す前に登録する
+          jq -r "$MASK_TOKENS" "$CODEX_HOME/auth.json"
+          jq -r '"auth.json の last_refresh: \(.last_refresh // "不明")"' "$CODEX_HOME/auth.json"
+
+      - name: Codex でレビュー
+        if: steps.mode.outputs.review == 'true'
+        env:
+          REQUEST_ID: ${{ steps.mode.outputs.request_id }}
+          HEAD_SHA: ${{ steps.mode.outputs.head_sha }}
+          BASE: ${{ steps.mode.outputs.base }}
+          MODEL: ${{ steps.mode.outputs.model }}
+          EFFORT: ${{ steps.mode.outputs.effort }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/review"
+          mkdir -p "$out"
+          if ! git show "$GITHUB_SHA:.github/codex-review-prompt.md" > "$out/prompt-head.md"; then
+            echo "::error::$GITHUB_SHA に .github/codex-review-prompt.md がありません"
+            exit 1
+          fi
+          if ! mb=$(git merge-base "origin/$BASE" HEAD) || ! git -c core.quotepath=false diff "$mb" HEAD > "$out/diff.txt"; then
+            echo "::error::基準ブランチ $BASE との差分を取れません"
+            exit 1
+          fi
+          truncated=$(node -e 'const fs = require("fs"); const diff = fs.readFileSync(process.argv[1], "utf8"); fs.writeFileSync(process.argv[2], diff.slice(0, 60000)); process.stdout.write(String(diff.length > 60000))' "$out/diff.txt" "$out/diff-cut.txt")
+          {
+            cat "$out/prompt-head.md"
+            printf '\n\n# チェックアウト\n\n%s\n' "$GITHUB_WORKSPACE"
+            printf '\n\n# 差分\n'
+            cat "$out/diff-cut.txt"
+          } > "$out/prompt.md"
+          cat > "$out/schema.json" <<'JSON'
+          {"type":"object","properties":{"issues":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["high","medium"]},"file":{"type":"string"},"detail":{"type":"string"}},"required":["severity","file","detail"],"additionalProperties":false}}},"required":["issues"],"additionalProperties":false}
+          JSON
+          # Codex は起動したディレクトリからリポジトリのルートまでの .agents/skills をスキルとして読み込み、まとめて止める設定はない。
+          # PR の HEAD のスキル・AGENTS.md・AGENTS.override.md・.rules を Codex への指示として読み込ませないよう、チェックアウトの外の空のディレクトリから起動する
+          mkdir -p "$out/cwd"
+          args=(exec --cd "$out/cwd" --skip-git-repo-check --sandbox read-only --ephemeral --ignore-rules -c project_doc_max_bytes=0 --color never --output-schema "$out/schema.json" -o "$out/last.json")
+          if [ -n "$MODEL" ]; then args+=(-m "$MODEL"); fi
+          if [ -n "$EFFORT" ]; then args+=(-c "model_reasoning_effort=\"$EFFORT\""); fi
+          t0=$(date +%s)
+          code=0
+          timeout 30m codex "${args[@]}" - < "$out/prompt.md" > "$out/stdout.txt" 2> "$out/stderr.txt" || code=$?
+          secs=$(( $(date +%s) - t0 ))
+          # Codex はコマンドの出力として auth.json の中身を出すことがあり、Codex が更新したトークンはまだ伏せられていない
+          if jq -r "$MASK_TOKENS" "$CODEX_HOME/auth.json"; then
+            tail -n 40 "$out/stderr.txt"
+          else
+            echo "::warning::auth.json を読めず、トークンを伏せられないので、Codex の出力をログに出しません"
+          fi
+          # 実際に使ったモデルと effort は、codex exec が最初に出す見出しから取る
+          used_model=$(sed -n 's/^model: //p' "$out/stderr.txt" | head -n 1)
+          used_effort=$(sed -n 's/^reasoning effort: //p' "$out/stderr.txt" | head -n 1)
+          if [ -z "$used_model" ] || [ -z "$used_effort" ]; then
+            echo "::warning::codex exec の見出しからモデルか effort を読めませんでした（model: ${used_model:-なし}、effort: ${used_effort:-なし}）"
+          fi
+          common=(--arg request_id "$REQUEST_ID" --arg head_sha "$HEAD_SHA" --arg model "$used_model" --arg effort "$used_effort" --arg run_url "$RUN_URL" --argjson seconds "$secs" --argjson truncated "$truncated")
+          if [ "$code" -eq 0 ] && jq -e '.issues | type == "array"' "$out/last.json" > /dev/null 2>&1; then
+            jq -c "${common[@]}" '{request_id: $request_id, head_sha: $head_sha, status: "completed", issues: .issues, model: $model, effort: $effort, run_url: $run_url, review_seconds: $seconds, truncated: $truncated}' "$out/last.json" > "$out/state.json"
+          else
+            if [ "$code" -eq 124 ]; then
+              message="codex exec が 30 分で終わりませんでした"
+            elif [ "$code" -eq 0 ]; then
+              message="codex exec は終了コード 0 で終わりましたが、最後の応答に issues の配列がなく、出力が不正でした"
+              echo "::error::$message"
+              code=1
+            else
+              message="codex exec が終了コード $code で終わりました: $(tail -n 20 "$out/stderr.txt" | cut -c1-300)"
+            fi
+            jq -nc "${common[@]}" --arg message "$message" '{request_id: $request_id, head_sha: $head_sha, status: "failed", message: $message, model: $model, effort: $effort, run_url: $run_url, review_seconds: $seconds, truncated: $truncated}' > "$out/state.json"
+          fi
+          exit "$code"
+
+      - name: 認証の更新（レビューしないとき）
+        if: steps.mode.outputs.review != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          code=0
+          # 出力は、Codex が更新したトークンを伏せてから見せる
+          log=$(codex exec --skip-git-repo-check --sandbox read-only --ephemeral --color never -c 'model_reasoning_effort="low"' "OK とだけ答えてください" 2>&1) || code=$?
+          if jq -r "$MASK_TOKENS" "$CODEX_HOME/auth.json"; then
+            printf '%s\n' "$log" | tail -n 20
+          else
+            echo "::warning::auth.json を読めず、トークンを伏せられないので、Codex の出力をログに出しません"
+          fi
+          exit "$code"
+
+      - name: 更新された auth.json を書き戻す
+        id: writeback
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.CODEX_AUTH_WRITER_TOKEN }}
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          set -euo pipefail
+          f="${CODEX_HOME:-/nonexistent}/auth.json"
+          if [ ! -f "$f" ]; then echo "auth.json がありません（書き戻さない）"; exit 0; fi
+          if printf '%s' "$CODEX_AUTH_JSON" | cmp -s - "$f"; then
+            echo "auth.json は変わっていません"
+            exit 0
+          fi
+          if ! jq -e '(.tokens.refresh_token // "") != ""' "$f" > /dev/null; then
+            echo "::error::更新後の auth.json が読めないので書き戻しません"
+            exit 1
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::CODEX_AUTH_WRITER_TOKEN が無いので、更新された auth.json を書き戻せません。このままでは次回以降ログインが切れます"
+            exit 1
+          fi
+          gh secret set CODEX_AUTH_JSON --repo "$GITHUB_REPOSITORY" < "$f"
+          echo "更新された auth.json を CODEX_AUTH_JSON に書き戻しました"
+
+      - name: 出力に認証のトークンがないか確かめる
+        id: guard
+        if: always() && steps.mode.outputs.review == 'true'
+        env:
+          REQUEST_ID: ${{ steps.mode.outputs.request_id }}
+          HEAD_SHA: ${{ steps.mode.outputs.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/review"
+          if [ ! -s "$out/state.json" ]; then exit 0; fi
+          if ! leaked=$(jq -n --slurpfile auth "${CODEX_HOME:-/nonexistent}/auth.json" --rawfile state "$out/state.json" "$TOKEN_IN_STATE"); then
+            leaked=unknown
+          fi
+          case "$leaked" in
+            false) exit 0 ;;
+            true) message="出力に認証のトークンが含まれていたので、投稿を止めました" ;;
+            *) message="出力に認証のトークンがないか確かめられなかったので、投稿を止めました" ;;
+          esac
+          jq -nc --arg request_id "$REQUEST_ID" --arg head_sha "$HEAD_SHA" --arg run_url "$RUN_URL" --arg message "$message" \
+            '{request_id: $request_id, head_sha: $head_sha, status: "failed", message: $message, run_url: $run_url}' > "$out/state.json"
+          echo "::error::$message"
+          exit 1
+
+      - name: 指摘を PR レビューとして投稿する
+        id: post
+        if: always() && steps.mode.outputs.review == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.mode.outputs.pr }}
+          REQUEST_ID: ${{ steps.mode.outputs.request_id }}
+          HEAD_SHA: ${{ steps.mode.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/review"
+          if [ ! -s "$out/state.json" ]; then exit 0; fi
+          if [ "$(jq -r '.status // ""' "$out/state.json")" != "completed" ]; then exit 0; fi
+          if [ "$(jq -r '.issues | length' "$out/state.json")" -eq 0 ]; then exit 0; fi
+          node - "$out/state.json" "$out/diff.txt" "$out/review.json" "$out/review-body.json" "$REQUEST_ID" "$HEAD_SHA" <<'JS'
+          const fs = require("fs");
+          const [statePath, diffPath, outPath, bodyPath, requestId, headSha] = process.argv.slice(2);
+          const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+          const diff = fs.existsSync(diffPath) ? fs.readFileSync(diffPath, "utf8") : "";
+          const unquoteGitPath = raw => {
+            if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+            const inner = raw.slice(1, -1);
+            const bytes = [];
+            const simple = { n: 10, t: 9, r: 13, b: 8, f: 12, v: 11, a: 7, '"': 34, "\\": 92 };
+            for (let i = 0; i < inner.length; i++) {
+              const ch = inner[i];
+              if (ch !== "\\") { bytes.push(...Buffer.from(ch, "utf8")); continue; }
+              const octal = inner.slice(i + 1, i + 4);
+              if (/^[0-7]{3}$/.test(octal)) { bytes.push(parseInt(octal, 8)); i += 3; continue; }
+              const next = inner[i + 1];
+              if (next !== undefined && next in simple) { bytes.push(simple[next]); i += 1; continue; }
+              bytes.push(92);
+            }
+            return Buffer.from(bytes).toString("utf8");
+          };
+          const commentableLines = new Map();
+          let currentPath;
+          let newLine = 0;
+          let inHunk = false;
+          const add = (path, line) => {
+            const set = commentableLines.get(path) ?? new Set();
+            set.add(line);
+            commentableLines.set(path, set);
+          };
+          for (const line of diff.split("\n")) {
+            if (line.startsWith("diff --git ")) { currentPath = undefined; newLine = 0; inHunk = false; continue; }
+            if (!inHunk && line.startsWith("+++ ")) {
+              const path = unquoteGitPath(line.slice(4).trim());
+              currentPath = path === "/dev/null" ? undefined : path.replace(/^b\//, "");
+              continue;
+            }
+            const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+            if (hunk) { newLine = Number(hunk[1]); inHunk = true; continue; }
+            if (!currentPath || !inHunk) continue;
+            if (line.startsWith("+") || line.startsWith(" ")) { add(currentPath, newLine); newLine++; }
+          }
+          const location = file => {
+            if (!file || file === "(PR 全体)") return null;
+            const m = file.match(/^(.*):(\d+)$/);
+            if (!m) return null;
+            const line = Number(m[2]);
+            return line > 0 && commentableLines.get(m[1])?.has(line) ? { path: m[1], line } : null;
+          };
+          const marker = index => `<!-- codex-finding:v1 ${JSON.stringify({ request_id: requestId, index })} -->`;
+          const comments = [];
+          const bodyItems = [];
+          const allItems = state.issues.map((issue, index) => `### [${issue.severity}] \`${issue.file}\`（指摘 ${index}）\n\n${issue.detail}`);
+          state.issues.forEach((issue, index) => {
+            const loc = location(issue.file);
+            if (loc) {
+              comments.push({ path: loc.path, line: loc.line, side: "RIGHT", body: `${issue.detail}\n\n${marker(index)}` });
+            } else {
+              bodyItems.push(allItems[index]);
+            }
+          });
+          const parts = ["## Codex のレビュー", "", `依頼: \`${requestId}\``];
+          if (comments.length) parts.push("", `差分の行に ${comments.length} 件の指摘をコメントしました。`);
+          if (bodyItems.length) parts.push("", `差分の行に置けない ${bodyItems.length} 件の指摘をここに載せます。`, "", bodyItems.join("\n\n"));
+          // commit_id を付け、見直す間に push されても、見直したコミットの行にコメントする
+          fs.writeFileSync(outPath, JSON.stringify({ commit_id: headSha, event: "COMMENT", body: parts.join("\n"), comments }));
+          const bodyOnly = ["## Codex のレビュー", "", `依頼: \`${requestId}\``, "", `差分の行に置けない指摘を含め、${allItems.length} 件の指摘をここに載せます。`, "", allItems.join("\n\n")];
+          fs.writeFileSync(bodyPath, JSON.stringify({ commit_id: headSha, event: "COMMENT", body: bodyOnly.join("\n"), comments: [] }));
+          JS
+          api="repos/$GITHUB_REPOSITORY/pulls/$PR/reviews"
+          if gh api -X POST "$api" --input "$out/review.json" --jq .html_url; then exit 0; fi
+          gh api -X POST "$api" --input "$out/review-body.json" --jq .html_url
+
+      - name: 結果を PR にコメントする
+        if: always() && steps.mode.outputs.review == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.mode.outputs.pr }}
+          REQUEST_ID: ${{ steps.mode.outputs.request_id }}
+          HEAD_SHA: ${{ steps.mode.outputs.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WRITEBACK: ${{ steps.writeback.outcome }}
+          POST: ${{ steps.post.outcome }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/review"
+          mkdir -p "$out"
+          if [ ! -s "$out/state.json" ]; then
+            jq -nc --arg request_id "$REQUEST_ID" --arg head_sha "$HEAD_SHA" --arg run_url "$RUN_URL" \
+              '{request_id: $request_id, head_sha: $head_sha, status: "failed", message: "レビューの前の準備（チェックアウト・Codex CLI・認証・指示・差分）で失敗しました", run_url: $run_url}' > "$out/state.json"
+          fi
+          note=""
+          if [ "$WRITEBACK" = failure ]; then note="（ログインの書き戻しに失敗しました。README の手順でログインし直してください）"; fi
+          status=$(jq -r '.status' "$out/state.json")
+          marker=$(base64 -w0 < "$out/state.json")
+          {
+            echo "<!-- codex-review:v1 $marker -->"
+            jq -r --arg note "$note" '
+              (if .status == "completed" then
+                "Codex のレビュー (\(.head_sha[0:7])): 指摘 \(.issues | length) 件 · \([.model, .effort] | map(select(. != null and . != "")) | join(" ") | if . == "" then "モデル不明" else . end) · \(.review_seconds) 秒"
+                + (if .truncated then "（差分の先頭 60,000 文字だけを見ました）" else "" end)
+              else "Codex のレビュー: 失敗（\(.message // "理由不明")） \(.run_url)" end) + $note
+            ' "$out/state.json"
+            if [ "$status" = completed ] && [ "$POST" = failure ]; then
+              echo
+              if [ -s "$out/review-body.json" ]; then
+                echo "PR レビューを投稿できなかったので、指摘をここに載せます。"
+                echo
+                jq -r '.body' "$out/review-body.json"
+              else
+                echo "PR レビューを投稿できず、指摘の文も作れませんでした。指摘は実行のログで見てください。 $RUN_URL"
+              fi
+            fi
+          } > "$out/comment.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$out/comment.md" --jq .html_url
+
+      - name: 認証情報を消す
+        if: always()
+        run: rm -rf "${CODEX_HOME:-/nonexistent}"
