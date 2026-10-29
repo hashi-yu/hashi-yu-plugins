@@ -399,7 +399,7 @@ python3 tools/upstream_check.py
 結果コメントの見える部分は、次のような 1 行です。
 
 ```text
-Codex のレビュー (5514be8): 指摘 2 件 · gpt-6.1-sol high · 118 秒
+Codex のレビュー (5514be8): 指摘 2 件 · <モデル> <effort> · 118 秒
 ```
 
 括弧の中は、見直したコミットの短い SHA です。続けて、指摘の数、Codex が実際に使ったモデルと effort、Codex の実行にかかった秒数が並びます。次のときは、行の末尾に注記が付きます。
@@ -448,7 +448,7 @@ gh workflow run codex-review.yml -f pr=<番号>
 	gh secret set CODEX_AUTH_WRITER_TOKEN --repo hashi-yu/hashi-yu-plugins
 	```
 
-	PAT の期限は、作るときに選びます。既定は 30 日で、366 日まで選べます。期限が切れると書き戻しに失敗し、結果の行に書き戻しの注記が付きます。
+	PAT の期限は、作るときに選びます。既定は 30 日です。366 日までの期限か、期限なしを選べます。期限が切れると書き戻しに失敗し、結果の行に書き戻しの注記が付きます。
 
 ### ログインし直す
 
