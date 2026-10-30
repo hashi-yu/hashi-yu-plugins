@@ -50,6 +50,20 @@ function unwrappedLines(node: unknown): string[] {
   return [kids.map(inline).join('')]
 }
 
+type Seen = { type: string; props: Record<string, unknown>; text: string; inButton: boolean }
+/** Every element of the tree in document order, each with whether a Button encloses it. */
+function walk(node: unknown, inButton = false, out: Seen[] = []): Seen[] {
+  if (node === null || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const kid of node) walk(kid, inButton, out)
+    return out
+  }
+  const { type, props = {}, children = [] } = node as Drawn
+  out.push({ type, props, text: unwrappedLines(node).join(''), inButton })
+  for (const kid of children) walk(kid, inButton || type === 'Button', out)
+  return out
+}
+
 type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string } } }
 type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash }
 
@@ -127,8 +141,9 @@ test('a launched agent shows in 動いている with its chip and model, opens i
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await row(ui, /動いている/)).toMatch(/^済み +│動いている ▮ +$/)
-    expect((await ui.find({ key: 'agent:a1@board' }))?.text).toBe(' poteto  opus')
-    expect((await ui.find({ key: 'agent:a1@desc' }))?.text).toBe(' 段階名の表を埋める')
+    // On a graphical surface the chip and the blank are Texts beside the Button, which holds the label run alone.
+    expect((await ui.find({ key: 'agent:a1@board' }))?.text).toBe(surface === 'terminal' ? ' poteto  opus' : 'opus')
+    expect((await ui.find({ key: 'agent:a1@desc' }))?.text).toBe(surface === 'terminal' ? ' 段階名の表を埋める' : '段階名の表を埋める')
     expect(await row(ui, / main /)).toMatch(/^ まだない +│ main +$/)
     expect(await row(ui, / poteto /)).toMatch(/^ +│ poteto  opus 段階名の表を埋める +$/)
     await ui.press({ key: 'agent:a1@board' })
@@ -185,7 +200,7 @@ test('a seat launched through Bash hangs beside main as ◇1, and a Stop snapsho
   await ui.unmount()
 })
 
-test('pressing a step name opens that step under 詳細 and marks its segment, and pressing the segment closes it, on terminal and desktop', async ($, on) => {
+test('pressing a step name opens that step under 詳細 and marks its segment, and pressing the segment (on desktop, the name again) closes it', async ($, on) => {
   world(on, { 'f.todo.md': FEATURE })
   await openTrack($)
   for (const surface of SURFACES) {
@@ -196,7 +211,9 @@ test('pressing a step name opens that step under 詳細 and marks its segment, a
     expect(await row(ui, /^5\. Verify/)).toBe('5. Verify on the real surface.')
     const underlined = (await ui.findAll({ type: 'Text' })).filter(one => one.props.underline === true).map(one => one.text)
     expect(underlined).toEqual([expect.stringMatching(/^█+$/), '確認'])
-    await ui.press({ key: 'step:5@bar' })
+    // A segment is a coloured Text on a graphical surface, so only the terminal has a Button for it.
+    expect((await ui.find({ key: 'step:5@bar' })) !== undefined).toBe(surface === 'terminal')
+    await ui.press({ key: surface === 'terminal' ? 'step:5@bar' : 'step:5@name' })
     expect(await row(ui, /^━━ 詳細/)).toBeUndefined()
     await ui.unmount()
   }
@@ -369,6 +386,66 @@ test('in a 53-column pane no drawn line runs past the body and every step name i
     for (const line of lines.filter(line => line.includes('│'))) expect(cols(line.slice(0, line.indexOf('│')))).toBe(26)
     await ui.unmount()
   }
+})
+
+test('on desktop the board is a grid of zero-gap rows of fixed-width mono cells, colour sits outside every Button, and names, chips and the footer still press', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE })
+  await openTrack($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await launchAgent($)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const tree = (await ui.drawn()) as unknown as Drawn
+  const rows = (tree.children ?? []) as Drawn[]
+  expect(rows.length).toBeGreaterThan(8)
+  const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0)
+  for (const line of rows) {
+    expect(line.props.gap).toBe(0)
+    const cells = (line.children ?? []) as Drawn[]
+    const widths = cells.map(cell => {
+      expect(cell.type).toBe('Box')
+      expect(cell.props.width).toBe(cols(unwrappedLines(cell).join('')))
+      expect(cell.props.width).toBeGreaterThan(0)
+      return cell.props.width as number
+    })
+    const text = unwrappedLines(line).join('')
+    expect(sum(widths)).toBe(cols(text))
+    expect(sum(widths)).toBeLessThanOrEqual(100)
+    if (text.includes('│')) expect(sum(widths)).toBe(100)
+  }
+  const seen = walk(tree)
+  const texts = seen.filter(one => one.type === 'Text')
+  expect(texts.length).toBeGreaterThan(40)
+  for (const one of texts) {
+    expect(one.props.mono).toBe(true)
+    expect(one.props.wrap).toBe('truncate-end')
+    if (one.inButton) {
+      expect(one.props.color).toBeUndefined()
+      expect(one.props.backgroundColor).toBeUndefined()
+    }
+  }
+  const coloured = texts.filter(one => one.props.color !== undefined || one.props.backgroundColor !== undefined)
+  expect(coloured.length).toBeGreaterThan(8)
+  expect(coloured.filter(one => one.inButton)).toEqual([])
+  const segments = texts.filter(one => /^[█░▒⊘]+$/.test(one.text))
+  expect(segments.map(one => [one.inButton, one.props.color])).toEqual([
+    [false, 'success'], [false, 'inactive'], [false, 'success'], [false, 'success'], [false, undefined], [false, 'subtle'], [false, 'subtle'], [false, 'subtle'],
+  ])
+  expect(await ui.find({ key: 'step:1@bar' })).toBeUndefined()
+  for (let i = 1; i <= FEATURE_STEPS.length; i++) expect((await ui.find({ key: `step:${i}@name` }))?.text).toBe(FEATURE_STEPS[i - 1])
+  const chip = texts.find(one => one.text === ' poteto ')
+  expect(chip?.inButton).toBe(false)
+  expect(chip?.props.backgroundColor).toBe('suggestion')
+  expect((await ui.find({ key: 'agent:a1@board' }))?.text).toBe('opus')
+  // A chip that is a group by itself keeps its background on the Box around its Button.
+  expect(seen.find(one => one.type === 'Box' && one.text === ' main ')?.props.backgroundColor).toBe('claude')
+  expect((await ui.find({ key: 'activity@board' }))?.text).toBe(' main ')
+  expect((await ui.find({ key: 'close@foot' }))?.text).toBe('[閉じる]')
+  await ui.press({ key: 'step:5@name' })
+  expect(await row(ui, /^5 確認/)).toBe('5 確認  実際の画面で動きを確かめる')
+  await ui.press({ key: 'activity@board' })
+  expect(await row(ui, /^実施歴/)).toMatch(/^実施歴 {2}main の呼び出し/)
+  await ui.unmount()
 })
 
 test('the plugin never draws a status line, with /track open, across ticks and a turn', async ($, on) => {

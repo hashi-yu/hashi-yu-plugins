@@ -78,6 +78,6 @@ export const register: Register = on => {
         // A frame key that just opened appends its block at the bottom; 'end' follows the tree as it grows.
         .then(next => (next.frame !== null && frame.keys.has(key) ? $.ui.scroll({ in: PANE, to: 'end' }) : undefined))
         .catch(() => undefined)
-    return draw(frame, ui, onPress, () => void $.ui.close({ id: PANE }))
+    return draw(frame, ui, onPress, () => void $.ui.close({ id: PANE }), e.surface)
   })
 }
