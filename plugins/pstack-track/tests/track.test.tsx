@@ -39,15 +39,16 @@ const SPAWN = {
 const AGENT_CALL = { tool: 'Agent', description: '段階名の表を埋める', prompt: 'Read the poteto-mode skill, then fill the table.', subagent_type: 'pstack:poteto-agent', model: 'opus', effort: 'xhigh', tool_use_id: 'tu1' } as const
 
 type Drawn = { type: string; props: Record<string, unknown>; children?: unknown[] }
+/** The lines a tree reads as. A column Box stacks its kids' lines; anything else sets its kids side by side and joins
+ *  their i-th lines, so a row of column Boxes (a table) reads row by row. A kid with no line adds '' to each. */
 function unwrappedLines(node: unknown): string[] {
   if (typeof node === 'string') return [node]
   if (node === null || typeof node !== 'object') return []
-  const inline = (kid: unknown) => unwrappedLines(kid).join('')
-  if (Array.isArray(node)) return [node.map(inline).join('')]
-  const { type, props = {}, children = [] } = node as Drawn
-  const kids = children.filter(kid => kid !== null && kid !== false && kid !== undefined && kid !== '')
+  const { type, props = {}, children = [] } = (Array.isArray(node) ? { type: 'Array', children: node } : node) as Drawn
+  const kids = children.flat(Infinity).filter(kid => kid !== null && kid !== false && kid !== undefined && kid !== '')
   if (type === 'Box' && props.flexDirection === 'column') return kids.flatMap(unwrappedLines)
-  return [kids.map(inline).join('')]
+  const parts = kids.map(unwrappedLines)
+  return Array.from({ length: Math.max(1, ...parts.map(part => part.length)) }, (_, i) => parts.map(part => part[i] ?? '').join(''))
 }
 
 type Seen = { type: string; props: Record<string, unknown>; text: string; inButton: boolean }
