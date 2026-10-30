@@ -2,7 +2,8 @@
 // record-format.md, which a SessionStart hook teaches Claude, so parseTrack changes only when that file does.
 
 export type StepState = 'done' | 'skipped' | 'current' | 'todo'
-export type Step = { state: StepState }
+/** text is the step line as written; note joins the indented lines under it, the skip: reason among them. */
+export type Step = { state: StepState; text: string; note: string }
 export type Task = { text: string; done: boolean; ask: boolean; note: string }
 export type Round = { n: number; at: number; request: string; purpose: string; tasks: Task[] }
 export type Track = {
@@ -20,6 +21,29 @@ export type Track = {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
+
+/** The K list's marks. The record never says which open task is in hand, so now is a reading rule: the first open
+ *  non-Operator task of the latest round. answered is a ticked Operator task; ask an open one; cancelled any open
+ *  task of a record with a 中止: line. */
+export type TaskState = 'done' | 'answered' | 'now' | 'plan' | 'ask' | 'cancelled'
+
+export const latestRound = (track: Track): Round => track.rounds[track.rounds.length - 1]!
+
+/** One state per task of the latest round, in order. */
+export function taskStates(track: Track): TaskState[] {
+  let nowTaken = false
+  return latestRound(track).tasks.map(task => {
+    if (task.done) return task.ask ? 'answered' : 'done'
+    if (track.cancelled !== null) return 'cancelled'
+    if (task.ask) return 'ask'
+    if (nowTaken) return 'plan'
+    nowTaken = true
+    return 'now'
+  })
+}
+
+/** Whether the latest round has an open Operator task. */
+export const asksOwner = (track: Track) => latestRound(track).tasks.some(task => task.ask && !task.done)
 
 export const cursorOf = (track: Track) => track.steps.findIndex(step => step.state === 'current')
 export const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
@@ -44,7 +68,7 @@ export function parseTrack(file: string, text: string, mtimeMs: number): Track |
   const startField = field('開始') ?? ''
   const started = Date.parse(startField.replace(' ', 'T'))
   const day = startField.split(' ')[0] ?? ''
-  const steps: { checked: boolean; skipped: boolean }[] = []
+  const steps: { checked: boolean; skipped: boolean; text: string; note: string }[] = []
   const rounds: Round[] = []
   let inTasks = false
   let lastTask: Task | undefined
@@ -73,7 +97,7 @@ export function parseTrack(file: string, text: string, mtimeMs: number): Track |
       const checked = item[1] === 'x'
       const body = (item[2] ?? '').replace(/[`*]/g, '')
       lastTask = undefined
-      if (!inTasks && /^\d+\. /.test(body)) steps.push({ checked, skipped: false })
+      if (!inTasks && /^\d+\. /.test(body)) steps.push({ checked, skipped: false, text: body, note: '' })
       if (inTasks) {
         const ask = /^(operator|あなた)\s*:\s*(.*)$/i.exec(body)
         lastTask = { text: ask !== null ? (ask[2] ?? '') : body, done: checked, ask: ask !== null, note: '' }
@@ -94,11 +118,16 @@ export function parseTrack(file: string, text: string, mtimeMs: number): Track |
       continue
     }
     const last = steps[steps.length - 1]
-    if (!inTasks && last !== undefined && /^ {2}skip:/.test(line)) last.skipped = true
+    if (note !== undefined && !inTasks && last !== undefined) {
+      last.note = last.note === '' ? note : `${last.note} / ${note}`
+      if (/^skip:/.test(note)) last.skipped = true
+    }
   }
   const firstOpen = steps.findIndex(step => !step.checked)
   const parsed: Step[] = steps.map((step, i) => ({
     state: step.checked ? (step.skipped ? 'skipped' : 'done') : i === firstOpen ? 'current' : 'todo',
+    text: step.text,
+    note: step.note,
   }))
   if (rounds.length === 0) roundNow()
   return {
