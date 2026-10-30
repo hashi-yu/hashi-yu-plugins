@@ -143,9 +143,12 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
       {kid}
     </Box>
   )
-  /** A rule that fills what is left of the row: one row of ━ that the Box clips, so no … ends it and it never wraps. */
+  /** A Box that keeps its width, so the text in it never wraps however narrow the row gets. */
+  const fixed = (kid: Kids[number]) => <Box flexShrink={0}>{kid}</Box>
+  /** A rule that fills what is left of the row: one row of ━ that the Box clips, so no … ends it and it never wraps.
+   *  It is the one part of its row that shrinks. */
   const rule = () => (
-    <Box flexGrow={1} minWidth={0} height={1} overflow="hidden">
+    <Box flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden">
       <Text {...STYLE.faint} wrap="wrap">
         {'━'.repeat(240)}
       </Text>
@@ -161,8 +164,14 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
       </Text>
     </Button>
   )
-  /** A pressable chip: the colour sits on the Box around the Button, the one place a native button does not paint. */
-  const chip = (id: string, key: PressKey, label: string, backgroundColor: Color) => <Box backgroundColor={backgroundColor}>{button(id, key, label)}</Box>
+  /** A chip: the colour sits on a padded Box, since a desktop Text drops the spaces around its label and a native
+   *  button paints over its own background. */
+  const chipBox = (kid: Kids[number], backgroundColor: Color) => (
+    <Box backgroundColor={backgroundColor} paddingX={1}>
+      {kid}
+    </Box>
+  )
+  const chip = (id: string, key: PressKey, label: string, backgroundColor: Color) => chipBox(button(id, key, label), backgroundColor)
   const mark = (style: Style) => {
     const { strikethrough: _strike, ...rest } = STYLE[style]
     return rest
@@ -199,8 +208,8 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
       button('rounds@head', 'rounds', `第 ${l.round} 回のやること`, { dim: true }),
       <Text dimColor>{`${l.done}/${l.total}`}</Text>,
       spacer(),
-      ...(l.allDone ? [<Text {...STYLE.done}>✔すべて済み</Text>] : []),
-      button('steps@tail', 'steps', `記録 ${l.age}分前`, { dim: true }),
+      ...(l.allDone ? [fixed(<Text {...STYLE.done} wrap="truncate-end">✔すべて済み</Text>)] : []),
+      fixed(button('steps@tail', 'steps', `記録 ${l.age}分前`, { wrap: 'truncate-end', dim: true })),
     ]),
     ...l.tasks.map(task => {
       const [glyph, style] = TASK_MARK[task.state]
@@ -213,7 +222,12 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
     ...(l.tasks.length === 0 ? [row([<Text {...STYLE.faint}>まだない</Text>])] : []),
   ]
 
-  const divider = (d: Divider | null) => row([<Text {...STYLE.faint}>━━ 実行</Text>, rule(), ...(d === null ? [] : [<Text {...STYLE.faint}>{`${d.started} +${d.elapsed}分`}</Text>]), <Text {...STYLE.faint}>━━</Text>])
+  const divider = (d: Divider | null) =>
+    row([
+      fixed(<Text {...STYLE.faint} wrap="truncate-end">実行</Text>),
+      rule(),
+      ...(d === null ? [] : [fixed(<Text {...STYLE.faint} wrap="truncate-end">{`${d.started} +${d.elapsed}分`}</Text>)]),
+    ])
 
   /** One of the board's two halves. The right one starts with the │ between them, so the row never overflows. */
   const half = (kids: Kids, right: boolean) => (
@@ -239,7 +253,7 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
     if (card.kind === 'main') return [chip('activity@board', 'activity', 'main', card.running ? 'claude' : 'inactive'), ...seats]
     return [
       ...(card.nested ? [<Text {...STYLE.faint}>└</Text>] : []),
-      <Text {...STYLE[card.running ? 'chipAgent' : 'chipAgentDim']}>{` ${card.chip} `}</Text>,
+      chipBox(<Text color="inverseText">{card.chip}</Text>, card.running ? 'suggestion' : 'inactive'),
       <Text {...STYLE[card.running ? 'dim' : 'faint']}>{card.model}</Text>,
       ...seats,
       cut(button(`${card.key}@desc`, card.key, card.description, { wrap: 'truncate-end', dim: !card.running })),
@@ -247,18 +261,20 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
   }
   const board = (b: Board) => {
     const rows = Math.max(b.done.rows.length, b.running.rows.length)
-    return [
-      <Box flexDirection="row">
-        {half(head(b.done), false)}
-        {half(head(b.running), true)}
-      </Box>,
-      ...Array.from({ length: rows }, (_, i) => (
+    return (
+      <Box flexDirection="column" rowGap="xs">
         <Box flexDirection="row">
-          {half(cell(b.done.rows[i]), false)}
-          {half(cell(b.running.rows[i]), true)}
+          {half(head(b.done), false)}
+          {half(head(b.running), true)}
         </Box>
-      )),
-    ]
+        {Array.from({ length: rows }, (_, i) => (
+          <Box flexDirection="row">
+            {half(cell(b.done.rows[i]), false)}
+            {half(cell(b.running.rows[i]), true)}
+          </Box>
+        ))}
+      </Box>
+    )
   }
 
   const footer = (f: Footer) => {

@@ -146,7 +146,7 @@ test('a launched agent shows in 動いている with its chip and model, opens i
     expect((await ui.find({ key: 'agent:a1@board' }))?.text).toBe(terminal ? ' poteto  opus' : undefined)
     expect((await ui.find({ key: 'agent:a1@desc' }))?.text).toBe(terminal ? ' 段階名の表を埋める' : '段階名の表を埋める')
     expect(await row(ui, /main/)).toMatch(terminal ? /^ まだない +│ main +$/ : /^まだない│main$/)
-    expect(await row(ui, / poteto /)).toMatch(terminal ? /^ +│ poteto  opus 段階名の表を埋める +$/ : /^│ poteto opus段階名の表を埋める$/)
+    expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ +│ poteto  opus 段階名の表を埋める +$/ : /^│potetoopus段階名の表を埋める$/)
     await ui.press({ key: terminal ? 'agent:a1@board' : 'agent:a1@desc' })
     expect(await shown(ui, /^model:/)).toMatch(/^model: opus/)
     expect(await row(ui, /^model:/)).toBe(`model: opus (${MODEL}) · effort: xhigh`)
@@ -297,7 +297,7 @@ test('after claude --continue the transcript\'s agents sit in 済み marked 復�
     const terminal = surface === 'terminal'
     expect(await row(ui, /^済み/)).toMatch(terminal ? /^済み ▮ 復元 +│動いている +$/ : /^済み▮復元│動いている$/)
     expect(await row(ui, /main/)).toMatch(terminal ? /^ main +│ なし +$/ : /^main│なし$/)
-    expect(await row(ui, / poteto /)).toMatch(terminal ? /^ poteto  opus 前の仕事 +│ +$/ : /^ poteto opus前の仕事│$/)
+    expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ poteto  opus 前の仕事 +│ +$/ : /^potetoopus前の仕事│$/)
     expect(await row(ui, /^ ?◆/)).toMatch(terminal ? /^ ◆1 +│/ : /^◆1│$/)
     await ui.press({ key: terminal ? 'agent:r1@board' : 'agent:r1@desc' })
     expect(await row(ui, /^起動したもの/)).toBe('起動したもの: main · 時刻 不明')
@@ -434,21 +434,46 @@ test('on desktop the board is flex boxes: colour and state sit outside every But
   })
   expect(columns.map(column => (column.children![0] as Drawn).props.backgroundColor)).toEqual(['success', 'subtle', 'success', 'success', 'text', 'inactive', 'inactive', 'inactive'])
   expect(unwrappedLines(columns[1]!.children![0]).join('')).toBe('⊘')
-  const elements = (row: Drawn): Drawn[] => (row.children ?? []).filter((kid): kid is Drawn => typeof kid === 'object' && kid !== null)
-  const halves = rows.filter(row => elements(row).some(kid => kid.props.width === '50%'))
+  const elements = (row: Drawn): Drawn[] => (row.children ?? []).flat(Infinity).filter((kid): kid is Drawn => typeof kid === 'object' && kid !== null)
+  // The board's rows sit in one column with a row gap, so stacked chips read as separate chips.
+  const halved = (row: Drawn) => elements(row).some(kid => kid.props?.width === '50%')
+  const board = rows.find(row => elements(row).some(halved))!
+  expect(board.props).toMatchObject({ flexDirection: 'column', rowGap: 'xs' })
+  const halves = elements(board)
   expect(halves.length).toBeGreaterThanOrEqual(3)
   for (const row of halves) expect(elements(row).map(kid => kid.props.width)).toEqual(['50%', '50%'])
+  expect(rows.filter(halved)).toEqual([])
   const taskRows = rows.filter(row => walk(row).some(one => one.type === 'Button' && /^task:\d+:\d+$/.test(String(one.props.key))))
   expect(taskRows).toHaveLength(2)
   for (const row of taskRows) {
     expect((row.children as Drawn[])[0]!.type).toBe('Text')
     expect(walk(row).find(one => one.type === 'Text' && one.inButton)?.props.wrap).toBe('truncate-end')
   }
-  const chip = seen.find(one => one.type === 'Text' && one.text === ' poteto ')
-  expect(chip?.inButton).toBe(false)
-  expect(chip?.props.backgroundColor).toBe('suggestion')
+  // Every chip is a padded Box holding a label with no spaces, since a desktop Text drops them.
+  const chipOf = (label: string) => seen.find(one => one.type === 'Box' && one.text === label && one.props.backgroundColor !== undefined)
+  expect(chipOf('poteto')?.props).toMatchObject({ backgroundColor: 'suggestion', paddingX: 1 })
+  expect(chipOf('poteto')?.inButton).toBe(false)
   // main's chip is its own press target, so its colour sits on the Box around the Button.
-  expect(seen.find(one => one.type === 'Box' && one.text === 'main' && one.props.backgroundColor !== undefined)?.props.backgroundColor).toBe('claude')
+  expect(chipOf('main')?.props).toMatchObject({ backgroundColor: 'claude', paddingX: 1 })
+  expect(seen.filter(one => one.type === 'Text' && /^ .* $/.test(one.text) && one.props.backgroundColor !== undefined && one.text.trim() !== '⏸ あなたの番').map(one => one.text)).toEqual([])
+  // The divider is 実行, a rule and the time on one line: the two texts keep their width and never wrap, and the
+  // rule alone shrinks.
+  const divider = rows.find(row => unwrappedLines(row).join('').startsWith('実行'))!
+  const [label, rule, time] = elements(divider)
+  expect(divider.props.alignItems).toBe('center')
+  for (const fixed of [label!, time!]) {
+    expect(fixed.props.flexShrink).toBe(0)
+    expect((fixed.children as Drawn[])[0]!.props.wrap).toBe('truncate-end')
+  }
+  expect(unwrappedLines(time).join('')).toMatch(/^\d\d:\d\d \+\d+分$/)
+  expect(rule!.props).toMatchObject({ flexGrow: 1, flexShrink: 1, minWidth: 0, height: 1, overflow: 'hidden' })
+  expect(walk([label, time]).filter(one => one.type === 'Text' && one.text.includes('━'))).toEqual([])
+  expect(elements(divider)).toHaveLength(3)
+  // The list head's right end keeps its width too.
+  const tail = elements(rows.find(row => unwrappedLines(row).join('').startsWith('回'))!).at(-1)!
+  expect(unwrappedLines(tail).join('')).toMatch(/^記録 \d+分前$/)
+  expect(tail.props.flexShrink).toBe(0)
+  expect(walk(tail).find(one => one.type === 'Text')?.props.wrap).toBe('truncate-end')
   expect((await ui.find({ key: 'close@foot' }))?.text).toBe('閉じる')
   await ui.press({ key: 'step:5@name' })
   expect(await row(ui, /^━━ 詳細/)).toBeDefined()
