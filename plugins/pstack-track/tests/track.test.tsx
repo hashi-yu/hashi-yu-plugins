@@ -486,6 +486,9 @@ test('on desktop the pane is caption text, images and flex boxes: every fixed sh
   expect(svgs.length).toBeGreaterThan(20)
   for (const one of svgs) expect(String(one.props.source), String(one.props.alt)).toContain(CSS)
   expect(svgs.filter(one => one.inButton)).toEqual([])
+  // The desktop refuses the whole tree when an image's width or height is not whole pixels up to 4096.
+  const size = (v: unknown) => Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 4096
+  expect(svgs.filter(one => !size(one.props.width) || !size(one.props.height)).map(one => [one.props.alt, one.props.width, one.props.height])).toEqual([])
   expect(Math.max(...svgs.filter(one => !one.afloat).map(one => Number(one.props.height)))).toBeLessThanOrEqual(18)
   expect(svgs.filter(one => Number(one.props.height) >= 3000).map(one => [one.props.alt, one.afloat])).toEqual([['│', true]])
 
