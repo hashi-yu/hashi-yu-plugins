@@ -1,12 +1,12 @@
 import { expect, test } from 'claude-code/testing'
 
 import { EMPTY, reduce } from '../hooks/activity'
-import type { Activity, ActivityEvent, AgentId, ToolUseId } from '../hooks/activity'
+import type { ActivityEvent } from '../hooks/activity'
 import { NO_OPEN, board, buttonKeys, frameText, press } from '../hooks/board'
-import type { BoardInput, Frame, Key, Open } from '../hooks/board'
+import type { BoardInput, Frame } from '../hooks/board'
 import { cols } from '../hooks/cells'
 import { parseTrack } from '../hooks/record'
-import type { Track } from '../hooks/record'
+import type { Activity, AgentId, Key, Open, ToolUseId, Track } from '../types'
 import { ARENA, FEATURE, FEATURE_DONE, FEATURE_STEPS, NOW, NO_ROUNDS, STOPPED_TWO_ROUNDS, THREE_ROUNDS, TWO_ROUNDS, record } from './fixtures'
 
 const parse = (name: string, text: string, mtime = NOW - 120_000): Track => parseTrack(name, text, mtime)!

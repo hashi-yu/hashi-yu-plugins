@@ -3,37 +3,16 @@
 // press, register). Nothing here knows about Box, Text or Button; draw.tsx does. So a test calls board() for every
 // width from 40 to 120 without mounting anything.
 
-import type { Activity, ActorId, AgentCard, Ms, Seat } from './activity'
+import type { Activity, ActorId, AgentCard, Key, Ms, Open, Round, Seat, StepState, Task, Track } from '../types'
 import { CAP, chipOf, commitsBy, commitsOf, doneAgents, launches, modelAlias, prsOf, runningAgents, seatsBeside } from './activity'
 import { ago, clip, cols, cut, fit, fold, hhmm, minutes, runsCols, span, when } from './cells'
-import type { Round, StepState, Task, TaskState, Track } from './record'
+import type { TaskState } from './record'
 import { cursorOf, isActive, latestRound, taskStates } from './record'
 import { WORKFLOWS } from './workflows'
 
-/** The press keys on the frame (the screen before any press). Pressing one opens its block at the bottom. */
-export type FrameKey =
-  | 'task'
-  | 'steps'
-  | `step:${number}`
-  | 'rounds'
-  | `round:${number}`
-  | `task:${number}:${number}`
-  | 'decisions'
-  | 'activity'
-  | `agent:${string}`
-  | `seats:${string}`
-  | 'changes'
-  | 'history'
-  | 'legend'
-  | 'rebuilt'
-/** A key drawn inside an open block. Pressing one toggles in place there and leaves the frame's open key alone. */
-export type InnerKey = `${FrameKey}/${string}` | `seat:${string}`
-export type Key = FrameKey | InnerKey
 /** The one control that is not a detail: the close button on the footer. draw() routes it to onClose. */
 export type PressKey = Key | 'close'
 
-/** At most one frame block is open (the owner's replace choice), plus what was opened inside it. */
-export type Open = { frame: Key | null; inner: Key[] }
 export const NO_OPEN: Open = { frame: null, inner: [] }
 
 /** The styles the board uses. draw.tsx maps each to Text props; the board never names a colour. */

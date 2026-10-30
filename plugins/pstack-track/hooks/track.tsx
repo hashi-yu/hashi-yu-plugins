@@ -5,11 +5,10 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { NO_OPEN, board, press } from './board'
-import type { Key, Open } from './board'
 import { draw } from './draw'
 import { ensureRebuilt, observe, readActivity } from './observe'
 import { parseTrack, shownOf } from './record'
-import type { Track } from './record'
+import type { Key, Open, Track } from '../types'
 
 const PANE = 'pstack-track'
 const AUDIT = '.audit'

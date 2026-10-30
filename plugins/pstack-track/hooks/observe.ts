@@ -6,7 +6,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
 import { EMPTY, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started } from './activity'
-import type { Activity, ActivityEvent, NestedRows, ToolUseId } from './activity'
+import type { ActivityEvent, NestedRows } from './activity'
+import type { Activity, ToolUseId } from '../types'
 
 // The engine's load-time scan lists each module's reads and writes, so the atom and every read() and update() on it
 // stay in this file; the render reads it through readActivity().

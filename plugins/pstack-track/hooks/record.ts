@@ -1,24 +1,7 @@
 // The domain of the .audit record: one parsed .todo.md and the readings the pane makes of it. The grammar is
 // record-format.md, which a SessionStart hook teaches Claude, so parseTrack changes only when that file does.
 
-export type StepState = 'done' | 'skipped' | 'current' | 'todo'
-/** text is the step line as written; note joins the indented lines under it, the skip: reason among them. */
-export type Step = { state: StepState; text: string; note: string }
-export type Task = { text: string; done: boolean; ask: boolean; note: string }
-export type Round = { n: number; at: number; request: string; purpose: string; tasks: Task[] }
-export type Track = {
-  file: string
-  title: string
-  request: string
-  purpose: string
-  decisions: string[]
-  startedAt: number
-  workflow: string
-  steps: Step[]
-  rounds: Round[]
-  mtimeMs: number
-  cancelled: string | null
-}
+import type { Round, Step, Task, Track } from '../types'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 

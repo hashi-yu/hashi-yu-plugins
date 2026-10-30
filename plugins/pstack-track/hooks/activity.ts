@@ -4,16 +4,12 @@
 // in a test with no engine.
 
 import type { AgentSpawnInput, AgentSpawnResult, SessionMessage, ToolCallInput, ToolCallResult, TurnCompleteInput, TurnCompleteReason, TurnStartInput } from 'claude-code'
+import type { Activity, ActorId, AgentCard, AgentId, Change, Commit, Done, Effort, EndReason, Ms, Origin, Pr, PrAction, Running, Seat, ToolUseId } from '../types'
 
-export type Ms = number
-/** The id agent.spawn answers and every loop event carries. Branded so a tool_use_id cannot stand in for it. */
-export type AgentId = string & { readonly __brand: 'AgentId' }
-/** The Agent or Bash tool call's id: the join between tool.call (effort, requested model) and agent.spawn. */
-export type ToolUseId = string & { readonly __brand: 'ToolUseId' }
-export type ActorId = 'main' | AgentId
-export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-/** live: the hooks saw it. replayed: rebuilt from the transcript after --continue, so it has no times. */
-export type Origin = 'live' | 'replayed'
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+type Assert<T extends true> = T
+/** The contract cannot import the engine, so it mirrors TurnCompleteReason as EndReason; this fails tsc if they drift. */
+type _EndReasonMirrorsEngine = Assert<Equal<EndReason, TurnCompleteReason>>
 
 /** Every unbounded input is clipped at one of these, so the atom stays small whatever the session does. */
 export const CAP = {
@@ -32,89 +28,7 @@ export const CAP = {
  *  every file read and tell the owner nothing the description does not. */
 export const NOTABLE_TOOLS: readonly string[] = ['Agent', 'Bash', 'Skill', 'Write', 'Edit', 'NotebookEdit', 'AskUserQuestion']
 
-export type Running = { state: 'running' }
-export type Done = {
-  state: 'done'
-  /** null on a replayed card: the transcript carries no clock. */
-  endedAt: Ms | null
-  durationMs: number | null
-  /** 'unknown' when no turn.complete was heard: a replayed launch whose result the transcript does not hold. */
-  reason: TurnCompleteReason | 'unknown'
-  report: string
-  reportChars: number
-}
 const RUNNING: Running = { state: 'running' }
-
-export type AgentCard = {
-  id: AgentId
-  toolUseId: ToolUseId | null
-  parent: ActorId
-  /** agent.spawn's resolved subagentType: 'pstack:poteto-agent', 'general-purpose', 'Explore', 'fork', ... '?' on a stub. */
-  type: string
-  name: string | null
-  /** The resolved model id from agent.spawn's answer; modelAlias() shortens it for the card. '' on a stub. */
-  model: string
-  /** Request-only: tool.call Agent's effort. null renders as 既定, never as a level. */
-  effort: Effort | null
-  description: string
-  brief: string
-  briefChars: number
-  background: boolean
-  startedAt: Ms | null
-  run: Running | Done
-  lastCall: { at: Ms; text: string } | null
-  written: string[]
-  origin: Origin
-}
-
-export type Seat = {
-  toolUseId: ToolUseId
-  parent: ActorId
-  mode: 'write' | 'readonly'
-  /** The list entry as written: 'opencode:prov/model', 'pi:prov/model' or 'cursor:model'. */
-  entry: string
-  runner: 'opencode' | 'pi' | 'cursor'
-  model: string
-  effort: string
-  promptFile: string
-  brief: string | null
-  /** From the Bash result; the join to the Stop snapshot's background_tasks[].id. */
-  backgroundTaskId: string | null
-  startedAt: Ms | null
-  /** done.how names the route that ended it, so a wrong guess is visible in the detail. */
-  run: Running | { state: 'done'; endedAt: Ms | null; how: 'snapshot' | 'replayed' }
-  origin: Origin
-}
-
-export type PrAction = 'created' | 'edited' | 'merged' | 'commented' | 'closed' | 'reopened' | 'ready' | 'draft' | 'auto-merge-enabled' | 'auto-merge-disabled'
-export type Commit = { kind: 'commit'; toolUseId: ToolUseId; by: ActorId; at: Ms | null; sha: string; branch: string | null; subject: string | null }
-export type Pr = { kind: 'pr'; toolUseId: ToolUseId; by: ActorId; at: Ms | null; number: number; url: string | null; action: PrAction }
-export type Change = Commit | Pr
-export type SkillUse = { toolUseId: ToolUseId; by: ActorId; at: Ms | null; skill: string; args: string | null }
-export type Call = { toolUseId: ToolUseId; at: Ms; tool: string; text: string }
-
-export type Main = {
-  working: boolean
-  since: Ms
-  lastCall: { at: Ms; text: string } | null
-  calls: Call[]
-  written: string[]
-}
-
-/** What tool.call Agent knew before agent.spawn answered. Kept until the spawn joins it, or dropped after PENDING_TTL_MS. */
-export type PendingSpawn = { at: Ms | null; parent: ActorId; effort: Effort | null; requestedModel: string | null; description: string; prompt: string }
-export type Rebuilt = { at: Ms; rows: number; agents: number; nestedDenied: number }
-
-export type Activity = {
-  agents: Record<AgentId, AgentCard>
-  pending: Record<ToolUseId, PendingSpawn>
-  seats: Record<ToolUseId, Seat>
-  changes: Change[]
-  skills: SkillUse[]
-  main: Main
-  /** Set once a transcript replay ran; the 済み head shows 復元 while a replayed card is on the board. */
-  rebuilt: Rebuilt | null
-}
 
 export const EMPTY: Activity = {
   agents: {},

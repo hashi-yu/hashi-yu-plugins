@@ -10,8 +10,9 @@
 import type { BoxProps, ButtonProps, ElementConstructor, RenderSurface, TextProps } from 'claude-code'
 
 import { buttonId } from './board'
-import type { Frame, Key, Line, Run, Style } from './board'
+import type { Frame, Line, Run, Style } from './board'
 import { cols } from './cells'
+import type { Key } from '../types'
 
 /** What draw() needs from $.ui.resolve(e): the three elements every surface carries. */
 export type Ui = {

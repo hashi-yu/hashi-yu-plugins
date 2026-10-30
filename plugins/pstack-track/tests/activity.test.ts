@@ -2,7 +2,8 @@ import { expect, test } from 'claude-code/testing'
 import type { SessionMessage, ToolCallResult } from 'claude-code'
 
 import { CAP, EMPTY, bashResult, callSeen, chipOf, modelAlias, reduce, replay, seatsBeside, started } from '../hooks/activity'
-import type { Activity, ActivityEvent, AgentId, ToolUseId } from '../hooks/activity'
+import type { ActivityEvent } from '../hooks/activity'
+import type { Activity, AgentId, ToolUseId } from '../types'
 
 const NOW = new Date(2026, 9, 30, 15, 0).getTime()
 const A1 = 'a1' as AgentId
