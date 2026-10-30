@@ -4,7 +4,6 @@
 export const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/
 export const colsOf = (ch: string) => (WIDE.test(ch) ? 2 : 1)
 export const cols = (text: string) => [...text].reduce((n, ch) => n + colsOf(ch), 0)
-export const pad = (text: string, n: number) => text + ' '.repeat(Math.max(0, n - cols(text)))
 
 /** At most n cells, the last of them … when anything was cut. n <= 0 gives ''. */
 export function clip(text: string, n: number): string {
@@ -78,17 +77,6 @@ export function fold(text: string, n: number): string[] {
     out.push(line)
   }
   return out
-}
-
-/** fold() to at most `lines` lines, the last clipped with … when more remains. */
-export function wrapN(text: string, n: number, lines: number): string[] {
-  const src = text.replace(/\s+/g, ' ').trim()
-  const all = fold(src, n)
-  if (all.length <= lines) return all
-  const kept = all.slice(0, lines - 1)
-  // fold drops the space it breaks at, so the tail is cut from the source, not rejoined from the folded lines.
-  const used = kept.reduce((k, line) => k + [...line].length + 1, 0)
-  return [...kept, clip([...src].slice(used).join(''), n)]
 }
 
 export const minutes = (fromMs: number, toMs: number) => Math.max(0, Math.floor((toMs - fromMs) / 60e3))

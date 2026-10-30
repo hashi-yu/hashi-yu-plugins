@@ -1,22 +1,16 @@
 import type { Activity } from '../hooks/activity'
+import type { Open } from '../hooks/board'
 import type { Track } from '../hooks/record'
-
-export type StageMark = { key: string; since: number; exact: boolean }
-export type Pick = { file: string; round: 'latest' | number; open: { round: number; task: number } | null }
-export type Spacing = 'blank' | 'dotted' | 'none'
-export type Worker = { description: string; status: string }
 
 declare module 'claude-code' {
   interface PluginState {
     'pstack-track': {
+      /** Parsed .audit records, rewritten whole every tick by refresh(). */
       tracks: Shaped<Track[]>
       /** Everything the observers saw. Written only through activity.ts's reduce(). */
       activity: Shaped<Activity>
-      stages: Shaped<Record<string, StageMark>>
-      pick: Shaped<Pick>
-      spacing: Shaped<Spacing>
-      earlier: Shaped<boolean>
-      workers: Shaped<Worker[]>
+      /** The open detail: at most one frame key, plus the keys opened inside its block. Written only through board.ts's press(). */
+      open: Shaped<Open>
       now: number
       auditDir: string
     }

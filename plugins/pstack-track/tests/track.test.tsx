@@ -1,13 +1,15 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, Mounted } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, SessionMessage } from 'claude-code'
 
-import { ARENA, FEATURE, FEATURE_DONE, FEATURE_STEPS, NOTED, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, THREE_ROUNDS, TWO_ROUNDS, playbook, record } from './fixtures'
+import { cols } from '../hooks/cells'
+import { ARENA, FEATURE, FEATURE_STEPS, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, TWO_ROUNDS, playbook, record } from './fixtures'
 
 const ROOT = '/proj'
 const AUDIT = `${ROOT}/.audit`
 const SURFACES = ['terminal', 'desktop'] as const
 const TICK_MS = 3000
+
 const PANE = {
   plugin: 'pstack-track',
   component: 'Pane',
@@ -22,38 +24,36 @@ const PANE = {
   },
 } as const
 
-const LEGEND = [
-  '● 済み',
-  '⊘ 省いた',
-  '◉ いまの段階',
-  '○ これから',
-  '✔ 完了',
-  '▶ いまのタスク',
-  '⏸ あなたの判断待ち',
-  '▷ 途中',
-  '✕ 中止',
-  '□ 残りのやること',
-  '█ 周回にかかった時間',
-  '▸ 押すと開く',
-  '▾ 開いている',
-]
-
-const cols = (text: string) => [...text].reduce((n, ch) => n + (/[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 2 : 1), 0)
+const MODEL = 'claude-opus-4-1-20250805'
+const SPAWN = {
+  tool_use_id: 'tu1',
+  prompt: 'Read the poteto-mode skill, then fill the table.',
+  description: '段階名の表を埋める',
+  subagentType: 'pstack:poteto-agent',
+  model: 'opus',
+  parentModel: MODEL,
+  background: true,
+  fork: false,
+  provider: { plugin: 'engine', tier: 'core' as const },
+}
+const AGENT_CALL = { tool: 'Agent', description: '段階名の表を埋める', prompt: 'Read the poteto-mode skill, then fill the table.', subagent_type: 'pstack:poteto-agent', model: 'opus', effort: 'xhigh', tool_use_id: 'tu1' } as const
 
 type Drawn = { type: string; props: Record<string, unknown>; children?: unknown[] }
 function unwrappedLines(node: unknown): string[] {
   if (typeof node === 'string') return [node]
   if (node === null || typeof node !== 'object') return []
-  const { type, props, children = [] } = node as Drawn
-  const kids = children.filter(kid => kid !== null && kid !== false && kid !== undefined && kid !== '')
   const inline = (kid: unknown) => unwrappedLines(kid).join('')
+  if (Array.isArray(node)) return [node.map(inline).join('')]
+  const { type, props = {}, children = [] } = node as Drawn
+  const kids = children.filter(kid => kid !== null && kid !== false && kid !== undefined && kid !== '')
   if (type === 'Box' && props.flexDirection === 'column') return kids.flatMap(unwrappedLines)
-  if (type === 'Box') return [kids.map(inline).join(' '.repeat(Number(props.columnGap ?? 0)))]
-  if (type === 'Button' && kids.length === 0) return [String(props.label)]
   return [kids.map(inline).join('')]
 }
 
-function world(on: On, records: Record<string, string>) {
+type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string } } }
+type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash }
+
+function world(on: On, records: Record<string, string>, { rows = [], bash }: World = {}) {
   const status: (string | undefined)[] = []
   const reads = { audit: 0 }
   const clock = mock.clock(on, { now: NOW })
@@ -61,9 +61,20 @@ function world(on: On, records: Record<string, string>) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.root', () => ({ value: ROOT }))
-  on('agent.list', () => ({ value: [] }))
+  on('session.messages', (_, e) => ({ value: e.agentId === undefined ? rows : { deny: 'not kept' } }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
+  on('classic.Stop', () => ({}))
+  on('agent.spawn', () => ({ model: MODEL, agentId: 'a1' }))
+  on('tool.call', (_, e) => ({
+    result:
+      e.tool === 'Agent'
+        ? { status: 'async_launched', agentId: 'a1', description: e.description, prompt: e.prompt, outputFile: '/o' }
+        : e.tool === 'Bash'
+          ? (bash?.(e.command) ?? { stdout: '', stderr: '', interrupted: false })
+          : {},
+    text: '',
+  }))
   on('fs.list', (_, e) => {
     if (e.path === AUDIT) reads.audit += 1
     return {
@@ -96,324 +107,267 @@ async function workATurn($: Engine) {
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
 }
 
-type Ui = Pick<Mounted, 'find' | 'findAll'>
+async function launchAgent($: Engine) {
+  await $.tool.call(AGENT_CALL)
+  await $.agent.spawn(SPAWN)
+}
+
+type Ui = Pick<Mounted, 'find' | 'findAll' | 'drawn'>
 
 const shown = async (ui: Ui, pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
-const keys = async (ui: Ui, prefix: string) =>
-  (await ui.findAll({ type: 'Button' })).flatMap(button => (button.key?.startsWith(prefix) ? [button.key] : []))
+const screen = async (ui: Ui) => unwrappedLines(await ui.drawn())
+const row = async (ui: Ui, pattern: RegExp) => (await screen(ui)).find(line => pattern.test(line))
 
-test('a two-round record shows its title, stage rail, and both requests, on terminal and desktop', async ($, on) => {
-  world(on, { 'track.todo.md': TWO_ROUNDS })
+test('a launched agent shows in 動いている with its chip and model, opens its detail, and moves to 済み when it ends, on terminal and desktop', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE })
+  await openTrack($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await launchAgent($)
+  await clock.settle()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await row(ui, /動いている/)).toMatch(/^済み +│動いている ▮ +$/)
+    expect((await ui.find({ key: 'agent:a1@board' }))?.text).toBe(' poteto  opus')
+    expect((await ui.find({ key: 'agent:a1@desc' }))?.text).toBe(' 段階名の表を埋める')
+    expect(await row(ui, / main /)).toMatch(/^ まだない +│ main +$/)
+    expect(await row(ui, / poteto /)).toMatch(/^ +│ poteto  opus 段階名の表を埋める +$/)
+    await ui.press({ key: 'agent:a1@board' })
+    expect(await shown(ui, /^model:/)).toBe('model: opus')
+    expect(await row(ui, /^model:/)).toBe(`model: opus (${MODEL}) · effort: xhigh`)
+    expect(await row(ui, /^起動したもの/)).toBe('起動したもの: main · 18:00 に起動')
+    expect(await row(ui, /^━━ 詳細/)).toBeDefined()
+    await ui.press({ key: 'agent:a1@close' })
+    expect(await row(ui, /^━━ 詳細/)).toBeUndefined()
+    await ui.unmount()
+  }
+  await $.turn.complete({ agentId: 'a1', answer: '表を埋めた', durationMs: 12_000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, /^済み/)).toMatch(/^済み ▮ +│動いている +$/)
+  expect(await row(ui, / poteto /)).toMatch(/^ poteto  opus 段階名の表を埋める +│ main +$/)
+  const desc = await ui.find({ type: 'Text', text: /段階名の表を埋める/ })
+  expect(desc?.props.dimColor).toBe(true)
+  await ui.press({ key: 'agent:a1@board' })
+  expect(await row(ui, /^poteto {2}済み/)).toBe('poteto  済み 12 秒')
+  expect(await row(ui, /^報告 /)).toBe('報告 表を埋めた')
+  await ui.unmount()
+})
+
+test('a mounted pane redraws on its own when an agent starts and when it ends, without waiting for the .audit tick', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE })
+  await openTrack($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, / poteto /)).toBeUndefined()
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await launchAgent($)
+  await clock.settle()
+  expect(await row(ui, / poteto /)).toMatch(/│ poteto  opus 段階名の表を埋める +$/)
+  await $.turn.complete({ agentId: 'a1', answer: '済み', durationMs: 5_000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.settle()
+  expect(await row(ui, / poteto /)).toMatch(/^ poteto  opus 段階名の表を埋める +│ main +$/)
+  await ui.unmount()
+})
+
+test('a seat launched through Bash hangs beside main as ◇1, and a Stop snapshot that no longer lists it marks the seat done', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, { bash: () => ({ stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' }) })
+  await openTrack($)
+  await $.tool.call({ tool: 'Bash', command: 'python3 /p/seat_runner.py write opencode:prov/model-x /w /w/p1.txt high', run_in_background: true, tool_use_id: 's1' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, / main /)).toMatch(/^ main  ◇1 +│ なし +$/)
+  expect((await ui.find({ type: 'Text', text: /^◇1$/ }))?.props.backgroundColor).toBe('permission')
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] })
+  await clock.settle()
+  expect((await ui.find({ type: 'Text', text: /^◇1$/ }))?.props.backgroundColor).toBe('inactive')
+  await ui.press({ key: 'seats:main@board' })
+  expect(await row(ui, /^外部席/)).toBe('外部席 1 席  起動したもの: main')
+  expect(await row(ui, /^◇ /)).toMatch(/^◇ 済み .*· write · opencode:prov\/model-x$/)
+  await ui.unmount()
+})
+
+test('pressing a step name opens that step under 詳細 and marks its segment, and pressing the segment closes it, on terminal and desktop', async ($, on) => {
+  world(on, { 'f.todo.md': FEATURE })
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /^作業の見える化 \/track の試作$/)).toBeDefined()
-    expect(await shown(ui, /段階/)).toBe(
-      '  段階        第 2 回  ●範囲─⊘参考─●作成─●比較─◉確認─○決定  5/6 段階目',
-    )
-    expect(await shown(ui, /全体/)).toBe('  全体      ┃ 依頼  pstack の動きを図で見せる mod を試作する')
-    expect(await shown(ui, /┃ 依頼  表示と説明/)).toBe('  第 2 回   ┃ 依頼  表示と説明を増やして分かりやすくする')
-    expect(await keys(ui, 'round-')).toEqual(['round-1', 'round-2'])
-    expect(await keys(ui, 'task-')).toEqual(['task-2-0', 'task-2-1'])
+    expect((await ui.find({ key: 'step:5@name' }))?.text).toBe('確認')
+    await ui.press({ key: 'step:5@name' })
+    expect(await row(ui, /^5 確認/)).toBe('5 確認  実際の画面で動きを確かめる')
+    expect(await row(ui, /^5\. Verify/)).toBe('5. Verify on the real surface.')
+    const underlined = (await ui.findAll({ type: 'Text' })).filter(one => one.props.underline === true).map(one => one.text)
+    expect(underlined).toEqual([expect.stringMatching(/^█+$/), '確認'])
+    await ui.press({ key: 'step:5@bar' })
+    expect(await row(ui, /^━━ 詳細/)).toBeUndefined()
     await ui.unmount()
   }
 })
 
-test('pressing the 第 1 回 row switches the round block and the tasks to round 1, on terminal and desktop', async ($, on) => {
-  world(on, { 'track.todo.md': TWO_ROUNDS })
+test('a Bash result whose gitOperation holds a commit counts ◆1 in 済み, and the count opens the commit with its subject', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, {
+    bash: command =>
+      command.startsWith('git commit')
+        ? { stdout: '[main 1a2b3c4] 表を足す\n 1 file changed', stderr: '', interrupted: false, gitOperation: { commit: { sha: '1a2b3c4d5e6f', kind: 'committed', branch: 'main' } } }
+        : { stdout: 'On branch main', stderr: '', interrupted: false },
+  })
+  await openTrack($)
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m "表を足す"', tool_use_id: 'b1' })
+  await $.tool.call({ tool: 'Bash', command: 'git status', tool_use_id: 'b2' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, /^ ◆/)).toMatch(/^ ◆1 +│ +$/)
+  expect((await ui.find({ key: 'changes@count' }))?.text).toBe('◆1 ')
+  await ui.press({ key: 'changes@count' })
+  expect(await row(ui, /commit 1a2b3c4/)).toBe('18:00 commit 1a2b3c4 main 表を足す')
+  await ui.unmount()
+})
+
+test('the loud ⏸ あなたの番 shows while nobody works, and goes quiet while main or an agent works, on terminal and desktop', async ($, on) => {
+  const { clock } = world(on, { 't.todo.md': TWO_ROUNDS })
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'round-1' })
-    expect(await shown(ui, /┃ 依頼  playbook/)).toBe('  第 1 回   ┃ 依頼  playbook トラッカーを試作する')
-    expect(await shown(ui, /表示と説明/)).toBeUndefined()
-    expect(await keys(ui, 'task-')).toEqual(['task-1-0', 'task-1-1'])
-    expect((await ui.find({ key: 'task-1-0' }))?.text).toContain('試作の mod /track を作る')
-    await ui.press({ key: 'round-2' })
+    expect((await screen(ui))[0]).toMatch(/^ ⏸ あなたの番 {2}作業の見える化/)
+    const mark = await ui.find({ type: 'Text', text: /^⏸ $/ })
+    expect(mark?.props.backgroundColor).toBe('warning')
+    await ui.unmount()
+  }
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await launchAgent($)
+  await clock.settle()
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await screen(ui))[0]).toMatch(/^▶ 作業の見える化/)
+  expect((await ui.find({ type: 'Text', text: /^⏸ $/ }))?.props.backgroundColor).toBeUndefined()
+  await ui.unmount()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.settle()
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await screen(ui))[0]).toMatch(/^▶ 作業の見える化/)
+  expect(await row(ui, / main /)).toMatch(/^ main +│ poteto /)
+  await ui.unmount()
+})
+
+test('an agent launched before /track opens is on the board when it opens, while .audit is read only from then on', async ($, on) => {
+  const { reads, clock } = world(on, { 'f.todo.md': FEATURE })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await launchAgent($)
+  await $.turn.complete({ agentId: 'a1', answer: '済み', durationMs: 5_000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.advance(TICK_MS * 2)
+  expect(reads.audit).toBe(0)
+  await openTrack($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, / poteto /)).toMatch(/^ poteto  opus 段階名の表を埋める/)
+  await ui.unmount()
+  expect(reads.audit).toBeGreaterThan(0)
+})
+
+test('after claude --continue the transcript\'s agents sit in 済み marked 復元 with no times, on terminal and desktop', async ($, on) => {
+  const rows: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [
+        { tool_use_id: 'tu0', tool: 'Agent', input: { description: '前の仕事', prompt: 'p', subagent_type: 'pstack:poteto-agent', model: 'opus', effort: 'high' }, agentId: 'r1', result: { status: 'completed', agentId: 'r1', agentType: 'pstack:poteto-agent', resolvedModel: MODEL, content: [{ type: 'text', text: '前のセッションで終えた' }], totalDurationMs: 90_000 } },
+        { tool_use_id: 'b0', tool: 'Bash', input: { command: 'git commit -m "前の commit"' }, result: { stdout: '[main 9f8e7d6] 前の commit', stderr: '', interrupted: false, gitOperation: { commit: { sha: '9f8e7d6c', kind: 'committed' } } } },
+      ],
+    },
+  ]
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, { rows })
+  await openTrack($)
+  await clock.settle()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await row(ui, /^済み/)).toMatch(/^済み ▮ 復元 +│動いている +$/)
+    expect(await row(ui, / main /)).toMatch(/^ main +│ なし +$/)
+    expect(await row(ui, / poteto /)).toMatch(/^ poteto  opus 前の仕事 +│ +$/)
+    expect(await row(ui, /^ ◆/)).toMatch(/^ ◆1 +│/)
+    await ui.press({ key: 'agent:r1@board' })
+    expect(await row(ui, /^起動したもの/)).toBe('起動したもの: main · 時刻 不明')
+    expect(await row(ui, /^model:/)).toBe(`model: opus (${MODEL}) · effort: high`)
+    expect(await row(ui, /^poteto {2}済み/)).toBe('poteto  済み 2 分')
+    await ui.press({ key: 'rebuilt@head' })
+    expect(await row(ui, /^復元/)).toBe('復元  claude --continue のあと、transcript から組み立て直した')
+    await ui.press({ key: 'rebuilt@close' })
     await ui.unmount()
   }
 })
 
-test('pressing a task with a note opens the note, and pressing it again closes it, on terminal and desktop', async ($, on) => {
-  world(on, { 'track.todo.md': TWO_ROUNDS })
+test('a stopped record alone is shown struck with ✕ on its open tasks, and beside an active one it moves to ほかのタスク, on terminal and desktop', async ($, on) => {
+  world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'round-1' })
-    expect(await shown(ui, /│/)).toBeUndefined()
-    await ui.press({ key: 'task-1-1' })
-    expect(await shown(ui, /│/)).toContain('│ あなた: 見ても何が何だか分からない')
-    await ui.press({ key: 'task-1-1' })
-    expect(await shown(ui, /│/)).toBeUndefined()
-    await ui.press({ key: 'round-2' })
+    expect((await screen(ui))[0]).toBe(' ⏸ あなたの番  ✕ 外部モデルを選択式にできるかの調査')
+    expect((await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ }))?.props.strikethrough).toBe(true)
+    expect(await row(ui, /各クライアント/)).toBe(' ✕ 各クライアントのモデル一覧を数える')
     await ui.unmount()
   }
 })
 
-test('a note opened on the latest round closes when the next round opens, on terminal and desktop', async ($, on) => {
-  const records = { 'track.todo.md': NOTED }
-  const { clock } = world(on, records)
+test('with an active record beside a stopped one, the active one is drawn and the stopped one reads 中止 in ほかのタスク', async ($, on) => {
+  world(on, { 'track.todo.md': STOPPED_TWO_ROUNDS, 'picker.todo.md': NO_ROUNDS })
   await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'task-2-0' })
-    expect(await shown(ui, /│/)).toContain('│ 見出しは「いま」と「次」にした')
-    records['track.todo.md'] = THREE_ROUNDS
-    await clock.advance(TICK_MS)
-    expect(await keys(ui, 'task-')).toEqual(['task-3-0', 'task-3-1', 'task-3-2'])
-    expect(await shown(ui, /│/)).toBeUndefined()
-    await ui.press({ key: 'round-3' })
-    records['track.todo.md'] = NOTED
-    await clock.advance(TICK_MS)
-    await ui.unmount()
-  }
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await screen(ui))[0]).toBe(' ⏸ あなたの番  外部モデルを選択式にできるかの調査')
+  expect(await row(ui, /^▸ ほかのタスク/)).toMatch(/^▸ ほかのタスク 1 \(中止 1\)  ▸ 決めたこと 0  ▸ 記号 +\[閉じる\]$/)
+  await ui.press({ key: 'history@foot' })
+  expect(await row(ui, /作業の見える化/)).toBe('✕ 12:02 作業の見える化 /track の試作 中止')
+  await ui.unmount()
 })
 
-test('an empty .audit says there is no record and shows no current task, on terminal and desktop', async ($, on) => {
+test('an empty .audit says there is no record and still draws the board, on terminal and desktop', async ($, on) => {
   world(on, {})
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /がありません/)).toBe('◇ /proj/.audit に作業の記録 (*.todo.md) がありません')
-    expect(await shown(ui, /^▶ いまのタスク/)).toBeUndefined()
+    expect(await row(ui, / main /)).toMatch(/^ main +│ なし +$/)
     await ui.unmount()
   }
 })
 
-test('a record with no round sections still shows its stage and tasks, on terminal and desktop', async ($, on) => {
-  world(on, { 'picker.todo.md': NO_ROUNDS })
+test('skill records draw their phases as step names under the bar, and the task detail names the playbook in Japanese, on terminal and desktop', async ($, on) => {
+  const records: Record<string, string> = { 'arena.todo.md': ARENA }
+  const { clock } = world(on, records)
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /段階/)).toBe('  段階        ●調査─●見積─◉回答─○推敲  3/4 段階目')
-    expect(await shown(ui, /^ {2}いま/)).toMatch(/^ {2}いま +◉ 回答 /)
-    expect(await shown(ui, /全体/)).toBe('  全体      ┃ 目的  config で外部モデルを一覧から選べるかを調べる')
-    expect(await keys(ui, 'round-')).toEqual([])
-    expect(await keys(ui, 'task-')).toEqual(['task-1-0', 'task-1-1'])
-    await ui.press({ key: 'task-1-0' })
-    expect(await shown(ui, /│/)).toContain('│ 配列はカンマでつないだ文字列で届く')
-    await ui.press({ key: 'task-1-0' })
+    expect(await row(ui, /^Arena /)).toMatch(/^Arena  (█+ ){3}(░+ ?){3}$/)
+    expect((await screen(ui))[2]?.replace(/\s+/g, ' ').trim()).toBe('枠組み 並列 判定 選定 移植 確認')
+    expect(await shown(ui, /Arena skill/)).toBeUndefined()
+    await ui.press({ key: 'task@title' })
+    expect(await row(ui, /呼び名/)).toBe('Arena  /track の呼び名 アリーナ')
+    await ui.press({ key: 'task@close' })
     await ui.unmount()
   }
-})
-
-test('a round that opens past midnight starts its time bar after the round before it, on terminal and desktop', async ($, on) => {
-  const overnight = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2026-10-26 23:00')
-    .replace('### 第 1 回 12:02', '### 第 1 回 23:00')
-    .replace('### 第 2 回 12:12', '### 第 2 回 0:00')
-  world(on, { 'track.todo.md': overnight })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    const barAt = async (key: string) => (await ui.find({ key }))?.text.indexOf('█') ?? -1
-    expect(await barAt('round-1')).toBeGreaterThan(0)
-    expect(await barAt('round-2')).toBeGreaterThan(await barAt('round-1'))
-    await ui.unmount()
-  }
-})
-
-test('a stopped record with steps and tasks left is not the current task and reads ✕ 中止 with a struck title, on terminal and desktop', async ($, on) => {
-  world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /進行中のタスクはありません/)).toBe('✔ 進行中のタスクはありません')
-    expect(await shown(ui, /^▶ いまのタスク/)).toBeUndefined()
-    expect(await shown(ui, /^ {2}\S 09:44 {2}外部モデル/)).toMatch(/^ {2}✕ 09:44 {2}外部モデルを選択式にできるかの調査 +調査 +中止$/)
-    const title = await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ })
-    expect(title?.props.strikethrough).toBe(true)
-    await ui.unmount()
-  }
-})
-
-test('a stopped record with an open Operator task reads 中止, not 判断待ち, and does not take the current task, on terminal and desktop', async ($, on) => {
-  world(on, { 'track.todo.md': STOPPED_TWO_ROUNDS, 'picker.todo.md': NO_ROUNDS })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /^▶ いまのタスク/)).toContain('外部モデルを選択式にできるかの調査')
-    expect(await shown(ui, /^⏸ あなたの判断待ち/)).toBeUndefined()
-    const row = await shown(ui, /^ {2}\S 12:02 {2}作業の見える化/)
-    expect(row).toMatch(/ 中止$/)
-    expect(row).not.toContain('判断待ち')
-    await ui.unmount()
-  }
-})
-
-test('a record whose start time is still ahead of the clock keeps each time bar inside its row', async ($, on) => {
-  const ahead = TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2099-01-01 12:02')
-  world(on, { 'track.todo.md': ahead })
-  await openTrack($)
+  delete records['arena.todo.md']
+  records['r.todo.md'] = REFACTORING
+  records['s.todo.md'] = SWARM
+  records['k.todo.md'] = playbook(record('pstack 一式を入れる', '2026-10-27 10:00'), 'Authoring or modifying a skill playbook')
+  await clock.advance(TICK_MS)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  for (const key of ['round-1', 'round-2']) {
-    expect((await ui.find({ key }))?.text.length).toBeLessThan(PANE.props.bodyColumns)
-  }
+  expect((await screen(ui))[0]).toBe(' ⏸ あなたの番  表の読み込みを分ける')
+  expect((await screen(ui))[2]?.replace(/\s+/g, ' ').trim()).toBe('固定 構造 目標 削除 移行 確認 評価 整理')
+  await ui.press({ key: 'history@foot' })
+  expect(await row(ui, /TODO コメント/)).toBe('▷ 17:40 TODO コメントを数える 並列作業')
+  expect(await row(ui, /pstack 一式/)).toBe('✓ 10:00 pstack 一式を入れる skill の作成')
   await ui.unmount()
 })
 
-test('a finished record from before today folds into one row, and a finished record from today stays, on terminal and desktop', async ($, on) => {
-  world(on, {
-    'old.todo.md': record('昨日の調べもの', '2026-10-26 09:00'),
-    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
-  })
+test('in a 53-column pane no drawn line runs past the body and every step name is under the bar, on terminal and desktop', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE })
   await openTrack($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await launchAgent($)
+  await clock.settle()
   for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
-    expect(await shown(ui, /今日の調べもの/)).toMatch(/^ {2}✔ 00:00 {2}今日の調べもの +調査 *$/)
-    expect(await shown(ui, /昨日の調べもの/)).toBeUndefined()
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 53 }, surface })
+    const lines = await screen(ui)
+    expect(lines.filter(line => cols(line) > 53)).toEqual([])
+    expect(lines[2]?.replace(/\s+/g, ' ').trim()).toBe(FEATURE_STEPS.join(' '))
+    expect(lines[0]).toBe('▶ 細い幅のペインでレールや凡例が途中で折り返す')
+    expect(lines.some(line => / poteto  opus /.test(line))).toBe(true)
+    for (const line of lines.filter(line => line.includes('│'))) expect(cols(line.slice(0, line.indexOf('│')))).toBe(26)
     await ui.unmount()
-  }
-})
-
-test('pressing the 以前の記録 row opens the earlier records with their dates, and pressing it again folds them, on terminal and desktop', async ($, on) => {
-  world(on, {
-    'old.todo.md': record('昨日の調べもの', '2026-10-26 09:00'),
-    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
-  })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'earlier' })
-    expect(await shown(ui, /以前の記録/)).toBe('  ▾ 以前の記録 1 件')
-    expect(await shown(ui, /昨日の調べもの/)).toMatch(/^ {2}✔ 10\/26 09:00 {2}昨日の調べもの/)
-    expect(await shown(ui, /今日の調べもの/)).toMatch(/^ {2}✔ 00:00 {8}今日の調べもの/)
-    await ui.press({ key: 'earlier' })
-    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
-    expect(await shown(ui, /昨日の調べもの/)).toBeUndefined()
-    await ui.unmount()
-  }
-})
-
-test('a record from before today with a step left stays in the folded flow with its date, and its いまのタスク line carries the date, on terminal and desktop', async ($, on) => {
-  world(on, {
-    'open.todo.md': record('昨日からの調べもの', '2026-10-26 09:00', { open: true }),
-    'done.todo.md': record('昨日の調べもの', '2026-10-26 08:00'),
-    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
-  })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /いまのタスク/)).toContain('昨日からの調べもの  10/26 09:00 開始 · ')
-    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
-    expect(await shown(ui, /^ {2}\S .*昨日からの調べもの/)).toMatch(/^ {2}▶ 10\/26 09:00 {2}昨日からの調べもの +調査 +いまここ$/)
-    expect(await shown(ui, /^ {2}\S .*今日の調べもの/)).toMatch(/^ {2}✔ 00:00 {8}今日の調べもの/)
-    expect(await shown(ui, /^ {2}\S .*昨日の調べもの/)).toBeUndefined()
-    await ui.unmount()
-  }
-})
-
-test('a stopped record from before today folds like a finished one, on terminal and desktop', async ($, on) => {
-  world(on, {
-    'stopped.todo.md': record('昨日やめた調べもの', '2026-10-26 09:00', { open: true, stopped: true }),
-    'new.todo.md': record('今日の調べもの', '2026-10-27 00:00'),
-  })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /以前の記録/)).toBe('  ▸ 以前の記録 1 件')
-    expect(await shown(ui, /昨日やめた調べもの/)).toBeUndefined()
-    await ui.unmount()
-  }
-})
-
-test('a current task that started two days ago counts its time in days, on terminal and desktop', async ($, on) => {
-  world(on, { 'old.todo.md': record('二日前からの調べもの', '2026-10-25 18:00', { open: true }) })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /いまのタスク/)).toMatch(/  10\/25 18:00 開始 · 2日$/)
-    await ui.unmount()
-  }
-})
-
-test('an Arena skill record at phase 3 shows アリーナ, its six stages, and 3/6 段階目, on terminal and desktop', async ($, on) => {
-  world(on, { 'arena.todo.md': ARENA })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /段階/)).toBe('  段階        ●枠組み─●並列─◉判定─○選定─○移植─○確認  3/6 段階目')
-    expect(await shown(ui, /^ {2}いま/)).toMatch(/^ {2}いま +◉ 判定 /)
-    expect(await shown(ui, /^ {2}\S .*表示の案/)).toMatch(/^ {2}▶ 17:30 {2}表示の案を 3 つ比べる +アリーナ +いまここ$/)
-    await ui.unmount()
-  }
-})
-
-test('a Swarm skill record reads 並列作業 in the flow, with no (Swarm skill) on its title, on terminal and desktop', async ($, on) => {
-  world(on, { 'swarm.todo.md': SWARM })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /^TODO コメントを数える$/)).toBeDefined()
-    expect(await shown(ui, /Swarm skill/)).toBeUndefined()
-    expect(await shown(ui, /^ {2}\S .*TODO コメント/)).toMatch(/^ {2}▶ 17:40 {2}TODO コメントを数える +並列作業 +いまここ$/)
-    await ui.unmount()
-  }
-})
-
-test('a Refactoring record at step 3 shows 作り替え and its step-3 label in the rail and the いま row, on terminal and desktop', async ($, on) => {
-  world(on, { 'refactor.todo.md': REFACTORING })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /段階/)).toBe('  段階        ●固定─●構造─◉目標─○削除─○移行─○確認─○評価─○整理  3/8 段階目')
-    expect(await shown(ui, /^ {2}いま/)).toMatch(/^ {2}いま +◉ 目標 /)
-    expect(await shown(ui, /^ {2}\S .*表の読み込み/)).toMatch(/^ {2}▶ 17:50 {2}表の読み込みを分ける +作り替え +いまここ$/)
-    await ui.unmount()
-  }
-})
-
-test('a playbook name that ends in skill, and a heading that goes on after playbook, read in Japanese in the flow, on terminal and desktop', async ($, on) => {
-  world(on, {
-    'skill.todo.md': playbook(record('pstack 一式を入れる', '2026-10-27 10:00'), 'Authoring or modifying a skill playbook'),
-    'dirs.todo.md': playbook(record('ディレクトリを整理する', '2026-10-27 11:00'), 'Investigation playbook, then a scripted move'),
-  })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await shown(ui, /pstack 一式/)).toMatch(/^ {2}✔ 10:00 {2}pstack 一式を入れる +skill の作成 *$/)
-    expect(await shown(ui, /ディレクトリを/)).toMatch(/^ {2}✔ 11:00 {2}ディレクトリを整理する +調査 *$/)
-    await ui.unmount()
-  }
-})
-
-test('a stopped record whose workflow name is long keeps 中止 inside its flow row in a narrow pane, on terminal and desktop', async ($, on) => {
-  const long = playbook(record('新しい手順の調べもの', '2026-10-27 09:00', { stopped: true }), 'Dependency upgrade across repositories playbook')
-  world(on, { 'long.todo.md': long })
-  await openTrack($)
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 60 }, surface })
-    const row = (await shown(ui, /新しい手順の調べもの/)) ?? ''
-    expect(row).toMatch(/^ {2}✕ 09:00 {2}新しい手順の調べもの +Dependency.*… +中止$/)
-    expect(cols(row)).toBeLessThanOrEqual(60)
-    await ui.unmount()
-  }
-})
-
-test('in a 53-column pane no line runs past the body, so no stage, legend entry, or the title splits, on terminal and desktop', async ($, on) => {
-  const records = { 'feature.todo.md': FEATURE }
-  const { clock } = world(on, records)
-  await openTrack($)
-  await workATurn($)
-  await clock.advance(TICK_MS * 40)
-  for (const [record, state] of [
-    [FEATURE, '5/8 段階目'],
-    [FEATURE_DONE, 'すべて済み'],
-  ] as const) {
-    records['feature.todo.md'] = record
-    await clock.advance(TICK_MS)
-    for (const surface of SURFACES) {
-      const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 53 }, surface })
-      const drawn = unwrappedLines(await ui.drawn())
-      expect(drawn.filter(line => cols(line) > 53)).toEqual([])
-      const screen = drawn.join('\n')
-      for (const stage of FEATURE_STEPS) expect(screen).toMatch(new RegExp(`[●⊘◉○]${stage}`))
-      for (const entry of LEGEND) expect(screen).toContain(entry)
-      expect(screen).toContain(`  ${state}`)
-      expect(screen).toContain('pstack の作業状況')
-      expect(screen).toContain('⏸ あなたの番  2分前から')
-      await ui.unmount()
-    }
   }
 })
 

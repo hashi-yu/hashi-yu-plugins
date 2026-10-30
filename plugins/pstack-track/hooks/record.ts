@@ -42,18 +42,19 @@ export function taskStates(track: Track): TaskState[] {
   })
 }
 
-/** Whether the latest round has an open Operator task. */
-export const asksOwner = (track: Track) => latestRound(track).tasks.some(task => task.ask && !task.done)
-
 export const cursorOf = (track: Track) => track.steps.findIndex(step => step.state === 'current')
-export const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
-export const openOf = (tasks: Task[]) => tasks.filter(task => !task.done)
-export const waitingOf = (tasks: Task[]) => tasks.filter(task => task.ask && !task.done)
-export const isActive = (track: Track) =>
-  track.cancelled === null && (cursorOf(track) >= 0 || openOf(tasksOf(track)).length > 0)
+const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
+/** Not cancelled, and a step or a task still open. */
+export const isActive = (track: Track) => track.cancelled === null && (cursorOf(track) >= 0 || tasksOf(track).some(task => !task.done))
 
 export function focusOf(all: Track[]): Track | undefined {
   return all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
+}
+
+/** The record the board draws: the newest active one, else the newest of all, so a finished or stopped task still
+ *  shows what it did until the next one starts. */
+export function shownOf(all: Track[]): Track | undefined {
+  return focusOf(all) ?? [...all].sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
 }
 
 export function parseTrack(file: string, text: string, mtimeMs: number): Track | undefined {

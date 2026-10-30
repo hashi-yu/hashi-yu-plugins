@@ -6,7 +6,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
 import { EMPTY, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started } from './activity'
-import type { Activity, ActivityEvent, NestedRows } from './activity'
+import type { Activity, ActivityEvent, NestedRows, ToolUseId } from './activity'
 
 // The engine's load-time scan lists each module's reads and writes, so the atom and every read() and update() on it
 // stay in this file; the render reads it through readActivity().
@@ -33,7 +33,13 @@ export function record($: EngineInterface, events: readonly ActivityEvent[]): Pr
 export function observe(on: On): void {
   on('tool.call', ($, e, next) => {
     const stamp = $.clock.now()
-    void stamp.then(at => record($, [...(e.tool === 'Agent' ? [requested(e, at)] : []), ...callSeen(e, at)])).catch(() => undefined)
+    void stamp
+      .then(at => {
+        const events = [...(e.tool === 'Agent' ? [requested(e, at)] : []), ...callSeen(e, at)]
+        for (const event of events) if (event.kind === 'seat.started') void briefOf($, event.toolUseId, event.promptFile)
+        return record($, events)
+      })
+      .catch(() => undefined)
     const answer = next(e)
     if (e.tool === 'Bash') {
       const call = { command: e.command, tool_use_id: e.tool_use_id, agentId: e.agentId }
@@ -71,6 +77,14 @@ export function observe(on: On): void {
     void $.clock.now().then(at => record($, seatsFromSnapshot(e.background_tasks, at))).catch(() => undefined)
     return next(e)
   }).catch(($, e, next) => next(e))
+}
+
+/** A seat's prompt file, read once after its launch, for the seat's detail. Unreadable stays null. */
+function briefOf($: EngineInterface, toolUseId: ToolUseId, promptFile: string): Promise<void> {
+  return $.fs
+    .read(promptFile)
+    .then(text => (text === '' ? undefined : record($, [{ kind: 'seat.brief', toolUseId, brief: text }])))
+    .catch(() => undefined)
 }
 
 // Module state dies on hot reload while the atom lives on; the flag only stops two rebuilds running at once.
