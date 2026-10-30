@@ -80,7 +80,7 @@ function world(on: On, records: Record<string, string>, { rows = [], bash }: Wor
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('classic.Stop', () => ({}))
-  on('agent.spawn', () => ({ model: MODEL, agentId: 'a1' }))
+  on('agent.spawn', (_, e) => ({ model: MODEL, agentId: e.tool_use_id.replace(/^tu/, 'a') }))
   on('tool.call', (_, e) => ({
     result:
       e.tool === 'Agent'
@@ -397,11 +397,24 @@ test('in a 53-column terminal pane no drawn line runs past the body and every st
   await ui.unmount()
 })
 
-test('on desktop the board is flex boxes: colour and state sit outside every Button, each step is a column of segment over its full name, the board is two half-width columns, and every terminal key presses but the four items drawn as Texts', async ($, on) => {
-  const { clock } = world(on, { 'f.todo.md': FEATURE })
+test('on desktop the pane is flex boxes: colour and state sit outside every Button, each step is a column of segment over its full name, the task list and the cards of each half are tables whose cells line up, and every terminal key presses but the four items drawn as Texts', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, {
+    bash: command =>
+      command.startsWith('git commit')
+        ? { stdout: '[main 1a2b3c4] 表を足す', stderr: '', interrupted: false, gitOperation: { commit: { sha: '1a2b3c4d5e6f', kind: 'committed', branch: 'main' } } }
+        : { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' },
+  })
   await openTrack($)
   await $.turn.start({ text: 'go', turnId: 't1' })
   await launchAgent($)
+  // a2 runs under a1 with a wider chip, a3 ran and ended with a seat launched beside it, and a commit is counted.
+  await $.tool.call({ ...AGENT_CALL, tool_use_id: 'tu2', agentId: 'a1', subagent_type: 'general-purpose', description: '下で調べる' })
+  await $.agent.spawn({ ...SPAWN, tool_use_id: 'tu2', parentAgentId: 'a1', subagentType: 'general-purpose', description: '下で調べる' })
+  await $.tool.call({ ...AGENT_CALL, tool_use_id: 'tu3', description: '先に終えた' })
+  await $.agent.spawn({ ...SPAWN, tool_use_id: 'tu3', description: '先に終えた' })
+  await $.turn.complete({ agentId: 'a3', answer: '終えた', durationMs: 5_000, isAborted: false, turnId: 't3', reason: 'answer' })
+  await $.tool.call({ tool: 'Bash', command: 'python3 /p/seat_runner.py write opencode:prov/model-x /w /w/p1.txt high', run_in_background: true, tool_use_id: 's1' })
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m "表を足す"', tool_use_id: 'b1' })
   await clock.settle()
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const terminalKeys = (await terminal.findAll({ type: 'Button' })).map(one => one.key ?? '')
@@ -415,6 +428,8 @@ test('on desktop the board is flex boxes: colour and state sit outside every But
     expect(one.props.strikethrough, one.text).toBeUndefined()
   }
   expect(seen.filter(one => one.type === 'Text' && !one.inButton && (one.props.color !== undefined || one.props.backgroundColor !== undefined)).length).toBeGreaterThan(8)
+  // A coloured label holds no padding spaces, since a desktop Text drops them; its colour sits on a padded Box.
+  expect(seen.filter(one => one.type === 'Text' && /^ .* $/.test(one.text) && one.props.backgroundColor !== undefined && one.text.trim() !== '⏸ あなたの番').map(one => one.text)).toEqual([])
   // The terminal's keys, less the bar segments, the agent chips, the playbook prefix and the legend line, which are Texts here.
   const desktopKeys = (await ui.findAll({ type: 'Button' })).map(one => one.key ?? '')
   expect(desktopKeys.filter((key, i) => desktopKeys.indexOf(key) !== i)).toEqual([])
@@ -436,27 +451,61 @@ test('on desktop the board is flex boxes: colour and state sit outside every But
   expect(columns.map(column => (column.children![0] as Drawn).props.backgroundColor)).toEqual(['success', 'subtle', 'success', 'success', 'text', 'inactive', 'inactive', 'inactive'])
   expect(unwrappedLines(columns[1]!.children![0]).join('')).toBe('⊘')
   const elements = (row: Drawn): Drawn[] => (row.children ?? []).flat(Infinity).filter((kid): kid is Drawn => typeof kid === 'object' && kid !== null)
-  // The board's rows sit in one column with a row gap, so stacked chips read as separate chips.
-  const halved = (row: Drawn) => elements(row).some(kid => kid.props?.width === '50%')
-  const board = rows.find(row => elements(row).some(halved))!
-  expect(board.props).toMatchObject({ flexDirection: 'column', rowGap: 'xs' })
-  const halves = elements(board)
-  expect(halves.length).toBeGreaterThanOrEqual(3)
-  for (const row of halves) expect(elements(row).map(kid => kid.props.width)).toEqual(['50%', '50%'])
-  expect(rows.filter(halved)).toEqual([])
-  const taskRows = rows.filter(row => walk(row).some(one => one.type === 'Button' && /^task:\d+:\d+$/.test(String(one.props.key))))
-  expect(taskRows).toHaveLength(2)
-  for (const row of taskRows) {
-    expect((row.children as Drawn[])[0]!.type).toBe('Text')
-    expect(walk(row).find(one => one.type === 'Text' && one.inButton)?.props.wrap).toBe('truncate-end')
+  const nodes = (node: Drawn): Drawn[] => [node, ...elements(node).flatMap(nodes)]
+
+  // The task list and the cards of each half are tables: a column Box per column, every column holding a cell for
+  // every row and every cell one height, so a column is as wide as its widest cell and its cells line up.
+  const isTable = (box: Drawn) => elements(box).length > 1 && elements(box).every(kid => kid.type === 'Box' && kid.props.flexDirection === 'column' && kid.props.alignItems === 'stretch')
+  const list = rows.find(isTable)!
+  const board = rows.find(row => elements(row).some(kid => kid.props.width === '50%'))!
+  const [left, right] = elements(board)
+  const [bars, content] = elements(right!)
+  const doneCards = elements(left!).find(isTable)!
+  const runningCards = elements(content!).find(isTable)!
+  expect(nodes(tree).filter(isTable)).toEqual([list, doneCards, runningCards])
+  const height = elements(elements(list)[0]!)[0]!.props.height
+  expect(typeof height).toBe('number')
+  for (const table of [list, doneCards, runningCards]) {
+    const columns = elements(table)
+    expect(new Set(columns.map(column => elements(column).length)).size).toBe(1)
+    for (const column of columns.slice(0, -1)) expect(column.props.flexShrink).toBe(0)
+    expect(columns.at(-1)!.props).toMatchObject({ flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' })
+    for (const cell of columns.flatMap(elements)) expect(cell.props.height).toBe(height)
   }
-  // Every chip is a padded Box holding a label with no spaces, since a desktop Text drops them.
-  const chipOf = (label: string) => seen.find(one => one.type === 'Box' && one.text === label && one.props.backgroundColor !== undefined)
-  expect(chipOf('poteto')?.props).toMatchObject({ backgroundColor: 'suggestion', paddingX: 1 })
-  expect(chipOf('poteto')?.inButton).toBe(false)
-  // main's chip is its own press target, so its colour sits on the Box around the Button.
-  expect(chipOf('main')?.props).toMatchObject({ backgroundColor: 'claude', paddingX: 1 })
-  expect(seen.filter(one => one.type === 'Text' && /^ .* $/.test(one.text) && one.props.backgroundColor !== undefined && one.text.trim() !== '⏸ あなたの番').map(one => one.text)).toEqual([])
+
+  // The list: every task's text Button sits in the third column, cut with …, after its centred mark and あなた.
+  expect(unwrappedLines(list)).toEqual([expect.stringMatching(/^回▪▪第 2 回のやること1\/2記録 \d+分前$/), '✓凡例を記号ごとに並べる', '⏸あなた幅 53 桁のペインで /track を開いて確かめる'])
+  const [marks, asks, texts] = elements(list)
+  const taskKeys = (node: Drawn) => walk(node).filter(one => one.type === 'Button' && /^task:\d+:\d+$/.test(String(one.props.key))).length
+  expect([taskKeys(marks!), taskKeys(asks!), taskKeys(texts!)]).toEqual([0, 0, 2])
+  for (const mark of elements(marks!).slice(1)) expect(mark.props.justifyContent).toBe('center')
+  for (const cell of elements(texts!).slice(1)) expect(walk(cell).find(one => one.type === 'Text' && one.inButton)?.props.wrap).toBe('truncate-end')
+  // The head's text cell keeps the record's age at its right end, at its own width.
+  const tail = elements(elements(texts!)[0]!).at(-1)!
+  expect(unwrappedLines(tail).join('')).toMatch(/^記録 \d+分前$/)
+  expect(tail.props.flexShrink).toBe(0)
+  expect(walk(tail).find(one => one.type === 'Text')?.props.wrap).toBe('truncate-end')
+
+  // The board: two half-width columns, the right one starting with a │ for every line of the longer half. Every
+  // line of both halves and every │ is one cell high with the same gap, so each │ sits beside its line.
+  expect([left!.props.width, right!.props.width]).toEqual(['50%', '50%'])
+  expect(unwrappedLines(board)).toEqual(['済み▮│動いている▮▮', 'potetoopus◇1先に終えた│main', '◆1│potetoopus段階名の表を埋める', '│└generalopus下で調べる'])
+  expect(elements(bars!).map(one => unwrappedLines(one).join(''))).toEqual(['│', '│', '│', '│'])
+  for (const line of [...elements(left!), ...elements(bars!), ...elements(content!)].filter(one => !isTable(one))) expect(line.props.height).toBe(height)
+  for (const box of [left!, bars!, content!, ...elements(doneCards), ...elements(runningCards)]) expect(box.props.rowGap).toBe('xs')
+  // A card's chip is a cell in its colour that fills the chip column with its label in the middle, so a half's chips
+  // are one width; a nested chip starts after its └ and grows to the same right edge.
+  const chips = elements(elements(runningCards)[0]!)
+  expect(chips.map(one => unwrappedLines(one).join(''))).toEqual(['main', 'poteto', '└general'])
+  const [main, poteto, nested] = chips
+  expect(main!.props).toMatchObject({ backgroundColor: 'claude', paddingX: 1, justifyContent: 'center' })
+  expect(walk(main).filter(one => one.type === 'Button').map(one => one.props.key)).toEqual(['activity@board'])
+  expect(poteto!.props).toMatchObject({ backgroundColor: 'suggestion', paddingX: 1, justifyContent: 'center' })
+  expect(walk(poteto).some(one => one.type === 'Button')).toBe(false)
+  expect(nested!.props.backgroundColor).toBeUndefined()
+  expect(elements(nested!)[1]!.props).toMatchObject({ backgroundColor: 'suggestion', paddingX: 1, justifyContent: 'center', flexGrow: 1 })
+  expect(elements(elements(doneCards)[0]!)[0]!.props).toMatchObject({ backgroundColor: 'inactive', paddingX: 1, justifyContent: 'center' })
+
   // The divider is 実行, a rule and the time on one line: the two texts keep their width and never wrap, and the
   // rule alone shrinks.
   const divider = rows.find(row => unwrappedLines(row).join('').startsWith('実行'))!
@@ -470,11 +519,10 @@ test('on desktop the board is flex boxes: colour and state sit outside every But
   expect(rule!.props).toMatchObject({ flexGrow: 1, flexShrink: 1, minWidth: 0, height: 1, overflow: 'hidden' })
   expect(walk([label, time]).filter(one => one.type === 'Text' && one.text.includes('━'))).toEqual([])
   expect(elements(divider)).toHaveLength(3)
-  // The list head's right end keeps its width too.
-  const tail = elements(rows.find(row => unwrappedLines(row).join('').startsWith('回'))!).at(-1)!
-  expect(unwrappedLines(tail).join('')).toMatch(/^記録 \d+分前$/)
-  expect(tail.props.flexShrink).toBe(0)
-  expect(walk(tail).find(one => one.type === 'Text')?.props.wrap).toBe('truncate-end')
+  // The footer's ▸ is a Text before each Button, so the row starts at the left edge as the lines above it do.
+  expect(await row(ui, /^▸/)).toMatch(/^▸ほかのタスク 0▸決めたこと \d+▸記号閉じる$/)
+  expect(walk(rows.at(-1)).filter(one => one.type === 'Text' && one.text === '▸').map(one => one.inButton)).toEqual([false, false, false])
+  expect((await ui.find({ key: 'history@foot' }))?.text).toBe('ほかのタスク 0')
   expect((await ui.find({ key: 'close@foot' }))?.text).toBe('閉じる')
   await ui.press({ key: 'step:5@name' })
   expect(await row(ui, /^━━ 詳細/)).toBeDefined()

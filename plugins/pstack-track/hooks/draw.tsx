@@ -4,13 +4,15 @@
 //   no key of their own is one Button around the whole row.
 // - Every other surface draws a proportional face and its own native button, which drops the colour, background and
 //   strikethrough of the Texts inside it. So it lays the View out with flex boxes and counts no cells: each state
-//   mark, chip and segment is a coloured Text or Box beside its Button, a step is a column of segment over name, the
-//   board is two half-width columns, and a long text is cut with … by its Box instead of pushing the row wider.
+//   mark, chip and segment is a coloured Text or Box beside its Button, a step is a column of segment over name, and
+//   the board is two half-width columns. The task list and the cards of each half are tables, one column Box per
+//   column with every cell one height, so a column is as wide as its widest cell and its cells line up across rows
+//   with no width measured. A long text is cut with … by its Box instead of pushing the row wider.
 
 import type { BoxProps, ButtonProps, Color, ElementConstructor, RenderSurface, TextProps } from 'claude-code'
 
 import { MAX_MARKS, TASK_MARK, buttonId, countText, footerText, paint } from './board'
-import type { Bar, Board, BoardRow, Column, Detail, Divider, Footer, Frame, Line, PressKey, Run, Style, TaskList, Title, View } from './board'
+import type { Bar, Board, Card, Column, Detail, Divider, Footer, Frame, Line, PressKey, Run, Style, TaskList, Title, View } from './board'
 import { cols } from './cells'
 import type { Key, StepState } from '../types'
 
@@ -55,6 +57,10 @@ export const STYLE: Record<Style, TextStyle> = {
   seat: { color: 'permission' },
 }
 export const SEL: TextStyle = { underline: true, weight: 'semibold' }
+
+/** The height of every table cell and of each board line beside the tables. A row lines up across columns only when
+ *  every column gives it the same height, and a coloured Box, a Text and a native button differ on their own. */
+const CELL = 1
 
 /** The segment over a step's name on a graphical surface: the state as a background. */
 const SEGMENT: Record<StepState, Color> = { done: 'success', skipped: 'subtle', current: 'text', todo: 'inactive' }
@@ -164,14 +170,36 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
       </Text>
     </Button>
   )
-  /** A chip: the colour sits on a padded Box, since a desktop Text drops the spaces around its label and a native
-   *  button paints over its own background. */
-  const chipBox = (kid: Kids[number], backgroundColor: Color) => (
-    <Box backgroundColor={backgroundColor} paddingX={1}>
-      {kid}
+  /** One table cell: its kids in a row, CELL high. */
+  const cell = (kids: Kids, props: BoxProps = {}) => (
+    <Box flexDirection="row" alignItems="center" gap="xs" height={CELL} {...props}>
+      {kids}
     </Box>
   )
-  const chip = (id: string, key: PressKey, label: string, backgroundColor: Color) => chipBox(button(id, key, label), backgroundColor)
+  /** Rows of cells drawn as one column Box per column. A column is as wide as its widest cell and stretches every
+   *  cell to that width, so the cells of a column start and end at the same x on every row, with no width measured.
+   *  The last column takes the rest of the row and cuts its text with …. */
+  const table = (rows: Kids[], rowGap?: 'xs') => {
+    const n = rows[0]?.length ?? 0
+    return (
+      <Box flexDirection="row" columnGap="xs">
+        {Array.from({ length: n }, (_, c) => (
+          <Box flexDirection="column" alignItems="stretch" {...(rowGap === undefined ? {} : { rowGap })} {...(c < n - 1 ? { flexShrink: 0 } : { flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' as const })}>
+            {rows.map(r => r[c])}
+          </Box>
+        ))}
+      </Box>
+    )
+  }
+  /** A chip: the colour sits on a padded Box, since a desktop Text drops the spaces around its label and a native
+   *  button paints over its own background. A card's chip is a cell that fills its column with the label in the
+   *  middle, so the chips of a half are one width; the seats chip is as wide as its label. */
+  const chipCell = (kid: Kids[number], backgroundColor: Color, props: BoxProps = {}) => cell([kid], { backgroundColor, paddingX: 1, justifyContent: 'center', ...props })
+  const chip = (id: string, key: PressKey, label: string, backgroundColor: Color) => (
+    <Box backgroundColor={backgroundColor} paddingX={1}>
+      {button(id, key, label)}
+    </Box>
+  )
   const mark = (style: Style) => {
     const { strikethrough: _strike, ...rest } = STYLE[style]
     return rest
@@ -201,26 +229,31 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
     </Box>
   )
 
-  const list = (l: TaskList) => [
-    row([
-      <Text dimColor>回</Text>,
-      <Box flexDirection="row">{l.rounds.map(n => <Text {...(n === l.round ? {} : STYLE.faint)}>▪</Text>)}</Box>,
-      button('rounds@head', 'rounds', `第 ${l.round} 回のやること`, { dim: true }),
-      <Text dimColor>{`${l.done}/${l.total}`}</Text>,
-      spacer(),
-      ...(l.allDone ? [fixed(<Text {...STYLE.done} wrap="truncate-end">✔すべて済み</Text>)] : []),
-      fixed(button('steps@tail', 'steps', `記録 ${l.age}分前`, { wrap: 'truncate-end', dim: true })),
-    ]),
-    ...l.tasks.map(task => {
-      const [glyph, style] = TASK_MARK[task.state]
-      return row([
-        task.loud ? <Text {...STYLE.loud}>{` ${glyph} `}</Text> : <Text {...mark(style)}>{glyph}</Text>,
-        ...(task.ask ? [<Text {...STYLE.label}>あなた</Text>] : []),
-        cut(button(task.key, task.key, task.text, { wrap: 'truncate-end', ...(task.state === 'now' ? { weight: 'semibold' } : {}), dim: task.done })),
-      ])
-    }),
-    ...(l.tasks.length === 0 ? [row([<Text {...STYLE.faint}>まだない</Text>])] : []),
-  ]
+  /** The head, then one row per task: its mark, あなた on the owner's tasks, and its text. The head's text cell holds
+   *  the count and, pushed to the right end, the record's age. */
+  const list = (l: TaskList) =>
+    table([
+      [
+        cell([<Text dimColor>回</Text>]),
+        cell([<Box flexDirection="row">{l.rounds.map(n => <Text {...(n === l.round ? {} : STYLE.faint)}>▪</Text>)}</Box>]),
+        cell([
+          button('rounds@head', 'rounds', `第 ${l.round} 回のやること`, { dim: true }),
+          <Text dimColor>{`${l.done}/${l.total}`}</Text>,
+          spacer(),
+          ...(l.allDone ? [fixed(<Text {...STYLE.done} wrap="truncate-end">✔すべて済み</Text>)] : []),
+          fixed(button('steps@tail', 'steps', `記録 ${l.age}分前`, { wrap: 'truncate-end', dim: true })),
+        ]),
+      ],
+      ...l.tasks.map(task => {
+        const [glyph, style] = TASK_MARK[task.state]
+        return [
+          cell([task.loud ? <Text {...STYLE.loud}>{` ${glyph} `}</Text> : <Text {...mark(style)}>{glyph}</Text>], { justifyContent: 'center' }),
+          cell(task.ask ? [<Text {...STYLE.label}>あなた</Text>] : []),
+          cell([cut(button(task.key, task.key, task.text, { wrap: 'truncate-end', ...(task.state === 'now' ? { weight: 'semibold' } : {}), dim: task.done }))]),
+        ]
+      }),
+      ...(l.tasks.length === 0 ? [[cell([]), cell([]), cell([<Text {...STYLE.faint}>まだない</Text>])]] : []),
+    ])
 
   const divider = (d: Divider | null) =>
     row([
@@ -229,57 +262,63 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
       ...(d === null ? [] : [fixed(<Text {...STYLE.faint} wrap="truncate-end">{`${d.started} +${d.elapsed}分`}</Text>)]),
     ])
 
-  /** One of the board's two halves. The right one starts with the │ between them, so the row never overflows. */
-  const half = (kids: Kids, right: boolean) => (
-    <Box width="50%" minWidth={0} overflow="hidden" flexDirection="row" alignItems="center" gap="xs">
-      {right ? [<Text {...STYLE.bar}>│</Text>, ...kids] : kids}
-    </Box>
-  )
-  const head = (c: Column): Kids => [
-    <Text {...STYLE.label}>{c.label}</Text>,
-    ...(c.count > 0 ? [<Text>{'▮'.repeat(Math.min(c.count, MAX_MARKS))}</Text>] : []),
-    ...(c.count > MAX_MARKS ? [<Text dimColor>{`${c.count}`}</Text>] : []),
-    ...(c.rebuilt ? [button('rebuilt@head', 'rebuilt', '復元')] : []),
-  ]
-  const cell = (r: BoardRow | undefined): Kids => {
-    if (r === undefined) return []
-    if (r.kind === 'empty') return [<Text {...STYLE.faint}>{r.text}</Text>]
-    if (r.kind === 'counts') {
-      const keys = [...new Set(r.counts.map(count => count.key))]
-      return keys.map(key => button(`${key}@count`, key, countText(r.counts.filter(count => count.key === key))))
-    }
-    const { card } = r
+  /** A card as a row of its half's table: the chip, the model with the seats chip, the description. main has only the
+   *  chip and its seats. A nested chip starts after its └ and ends where the others end. */
+  const cardCells = (card: Card): Kids => {
     const seats = card.seats === null ? [] : [chip(`${card.seats.key}@board`, card.seats.key, `◇${card.seats.n}`, card.seats.running ? 'permission' : 'inactive')]
-    if (card.kind === 'main') return [chip('activity@board', 'activity', 'main', card.running ? 'claude' : 'inactive'), ...seats]
+    if (card.kind === 'main') return [chipCell(button('activity@board', 'activity', 'main'), card.running ? 'claude' : 'inactive'), cell(seats), cell([])]
+    const label = <Text color="inverseText">{card.chip}</Text>
+    const colour = card.running ? 'suggestion' : 'inactive'
     return [
-      ...(card.nested ? [<Text {...STYLE.faint}>└</Text>] : []),
-      chipBox(<Text color="inverseText">{card.chip}</Text>, card.running ? 'suggestion' : 'inactive'),
-      <Text {...STYLE[card.running ? 'dim' : 'faint']}>{card.model}</Text>,
-      ...seats,
-      cut(button(`${card.key}@desc`, card.key, card.description, { wrap: 'truncate-end', dim: !card.running })),
+      card.nested ? cell([<Text {...STYLE.faint}>└</Text>, chipCell(label, colour, { flexGrow: 1 })]) : chipCell(label, colour),
+      cell([<Text {...STYLE[card.running ? 'dim' : 'faint']}>{card.model}</Text>, ...seats]),
+      cell([cut(button(`${card.key}@desc`, card.key, card.description, { wrap: 'truncate-end', dim: !card.running }))]),
     ]
   }
-  const board = (b: Board) => {
-    const rows = Math.max(b.done.rows.length, b.running.rows.length)
-    return (
-      <Box flexDirection="column" rowGap="xs">
-        <Box flexDirection="row">
-          {half(head(b.done), false)}
-          {half(head(b.running), true)}
-        </Box>
-        {Array.from({ length: rows }, (_, i) => (
-          <Box flexDirection="row">
-            {half(cell(b.done.rows[i]), false)}
-            {half(cell(b.running.rows[i]), true)}
-          </Box>
-        ))}
-      </Box>
-    )
+  /** A half's lines: the head, its cards as one table, then the line the View puts last (the counts, or what an
+   *  empty half says), which spans the columns. */
+  const half = (c: Column): Kids => {
+    const cards = c.rows.flatMap(r => (r.kind === 'card' ? [cardCells(r.card)] : []))
+    return [
+      cell([
+        <Text {...STYLE.label}>{c.label}</Text>,
+        ...(c.count > 0 ? [<Text>{'▮'.repeat(Math.min(c.count, MAX_MARKS))}</Text>] : []),
+        ...(c.count > MAX_MARKS ? [<Text dimColor>{`${c.count}`}</Text>] : []),
+        ...(c.rebuilt ? [button('rebuilt@head', 'rebuilt', '復元')] : []),
+      ]),
+      ...(cards.length === 0 ? [] : [table(cards, 'xs')]),
+      ...c.rows.flatMap(r => {
+        if (r.kind === 'card') return []
+        if (r.kind === 'empty') return [cell([<Text {...STYLE.faint}>{r.text}</Text>])]
+        const keys = [...new Set(r.counts.map(count => count.key))]
+        return [cell(keys.map(key => button(`${key}@count`, key, countText(r.counts.filter(count => count.key === key)))))]
+      }),
+    ]
   }
+  /** Two half-width columns of lines one cell high with the same gap, so a │ per line of the longer half sits beside
+   *  every line. The right half starts with the │s, so the row never overflows. */
+  const board = (b: Board) => (
+    <Box flexDirection="row">
+      <Box width="50%" minWidth={0} overflow="hidden" flexDirection="column" alignItems="stretch" rowGap="xs">
+        {half(b.done)}
+      </Box>
+      <Box width="50%" minWidth={0} overflow="hidden" flexDirection="row" columnGap="xs">
+        <Box flexDirection="column" rowGap="xs">
+          {Array.from({ length: 1 + Math.max(b.done.rows.length, b.running.rows.length) }, () => cell([<Text {...STYLE.bar}>│</Text>]))}
+        </Box>
+        <Box flexDirection="column" alignItems="stretch" rowGap="xs" flexGrow={1} minWidth={0}>
+          {half(b.running)}
+        </Box>
+      </Box>
+    </Box>
+  )
 
+  /** A footer item: ▸ is a Text before the Button, so the row starts at the left edge with the lines above it instead
+   *  of inside the native button's padding. */
+  const more = (id: string, key: PressKey, label: string) => row([<Text {...STYLE.faint}>▸</Text>, button(id, key, label.replace(/^▸ /, ''))])
   const footer = (f: Footer) => {
     const text = footerText(f)
-    return row([button('history@foot', 'history', `${text.history}${text.cancelled}`), button('decisions@foot', 'decisions', text.decisions), button('legend@foot', 'legend', text.legend), spacer(), button('close@foot', 'close', '閉じる')], 'sm')
+    return row([more('history@foot', 'history', `${text.history}${text.cancelled}`), more('decisions@foot', 'decisions', text.decisions), more('legend@foot', 'legend', text.legend), spacer(), button('close@foot', 'close', '閉じる')], 'sm')
   }
 
   /** A block line. Text to read is one Text of Texts, so it wraps as a paragraph; a line that presses is a Button of
@@ -318,7 +357,7 @@ function boxes(view: View, { Box, Text, Button }: Ui, pressFor: Press): ReturnTy
     <Box flexDirection="column">
       {title(view.title)}
       {view.bar === null ? [] : [bar(view.bar)]}
-      {view.list === null ? [] : list(view.list)}
+      {view.list === null ? [] : [list(view.list)]}
       {divider(view.divider)}
       {board(view.board)}
       <Text {...STYLE.faint}>{view.legend}</Text>
