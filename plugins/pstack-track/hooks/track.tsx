@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { NO_OPEN, board, paint, press } from './board'
+import { NO_OPEN, board, press } from './board'
 import { draw } from './draw'
 import { ensureRebuilt, observe, readActivity } from './observe'
 import { parseTrack, shownOf } from './record'
@@ -77,6 +77,6 @@ export const register: Register = on => {
         // A frame key that just opened appends its block at the bottom; 'end' follows the tree as it grows.
         .then(next => (next.frame !== null && view.keys.has(key) ? $.ui.scroll({ in: PANE, to: 'end' }) : undefined))
         .catch(() => undefined)
-    return draw(paint(view), ui, onPress, () => void $.ui.close({ id: PANE }), e.surface)
+    return draw(view, ui, onPress, () => void $.ui.close({ id: PANE }), e.surface)
   })
 }
