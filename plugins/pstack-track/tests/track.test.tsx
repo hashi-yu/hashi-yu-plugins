@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, Mounted } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
+import { CSS, est } from '../hooks/art'
+import { LEGEND } from '../hooks/board'
 import { cols } from '../hooks/cells'
 import { ARENA, FEATURE, FEATURE_STEPS, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, TWO_ROUNDS, playbook, record } from './fixtures'
 
@@ -39,33 +41,41 @@ const SPAWN = {
 const AGENT_CALL = { tool: 'Agent', description: '段階名の表を埋める', prompt: 'Read the poteto-mode skill, then fill the table.', subagent_type: 'pstack:poteto-agent', model: 'opus', effort: 'xhigh', tool_use_id: 'tu1' } as const
 
 type Drawn = { type: string; props: Record<string, unknown>; children?: unknown[] }
-/** The lines a tree reads as. A column Box stacks its kids' lines; anything else sets its kids side by side and joins
- *  their i-th lines, so a row of column Boxes (a table) reads row by row. A kid with no line adds '' to each. */
+const isAbsolute = (node: unknown) => typeof node === 'object' && node !== null && (node as Drawn).props?.position === 'absolute'
+/** The lines a tree reads as. An image reads as its alt, the words it stands for. A Box holding an absolute Box is a
+ *  shape with words laid over it, and reads as those words. A column Box stacks its kids' lines; anything else sets
+ *  its kids side by side and joins their i-th lines, so a row of column Boxes (a table) reads row by row. A kid with
+ *  no line adds '' to each. */
 function unwrappedLines(node: unknown): string[] {
   if (typeof node === 'string') return [node]
   if (node === null || typeof node !== 'object') return []
   const { type, props = {}, children = [] } = (Array.isArray(node) ? { type: 'Array', children: node } : node) as Drawn
+  if (type === 'Svg') return [String(props.alt)]
   const kids = children.flat(Infinity).filter(kid => kid !== null && kid !== false && kid !== undefined && kid !== '')
+  const top = kids.find(isAbsolute)
+  if (top !== undefined) return unwrappedLines(top)
   if (type === 'Box' && props.flexDirection === 'column') return kids.flatMap(unwrappedLines)
   const parts = kids.map(unwrappedLines)
   return Array.from({ length: Math.max(1, ...parts.map(part => part.length)) }, (_, i) => parts.map(part => part[i] ?? '').join(''))
 }
 
-type Seen = { type: string; props: Record<string, unknown>; text: string; inButton: boolean }
-/** Every element of the tree in document order, each with whether a Button encloses it. */
-function walk(node: unknown, inButton = false, out: Seen[] = []): Seen[] {
+type Seen = { type: string; props: Record<string, unknown>; text: string; inButton: boolean; overImage: boolean }
+/** Every element of the tree in document order, each with whether a Button encloses it and whether it is laid over
+ *  an image: inside an absolute Box whose shape before it is an Svg. */
+function walk(node: unknown, inButton = false, overImage = false, out: Seen[] = []): Seen[] {
   if (node === null || typeof node !== 'object') return out
   if (Array.isArray(node)) {
-    for (const kid of node) walk(kid, inButton, out)
+    for (const kid of node) walk(kid, inButton, overImage, out)
     return out
   }
   const { type, props = {}, children = [] } = node as Drawn
-  out.push({ type, props, text: unwrappedLines(node).join(''), inButton })
-  for (const kid of children) walk(kid, inButton || type === 'Button', out)
+  out.push({ type, props, text: unwrappedLines(node).join(''), inButton, overImage })
+  const kids = children.flat(Infinity)
+  kids.forEach((kid, i) => walk(kid, inButton || type === 'Button', overImage || (isAbsolute(kid) && kids.slice(0, i).some(one => (one as Drawn | null)?.type === 'Svg')), out))
   return out
 }
 
-type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string } } }
+type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string }; pr?: { number: number; action: 'created'; url?: string } } }
 type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash }
 
 function world(on: On, records: Record<string, string>, { rows = [], bash }: World = {}) {
@@ -132,6 +142,9 @@ type Ui = Pick<Mounted, 'find' | 'findAll' | 'drawn'>
 const shown = async (ui: Ui, pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
 const screen = async (ui: Ui) => unwrappedLines(await ui.drawn())
 const row = async (ui: Ui, pattern: RegExp) => (await screen(ui)).find(line => pattern.test(line))
+/** The line that opens the detail area: ━━ 詳細 and its rule on the terminal, 詳細 and the rule's image elsewhere. */
+const detailHead = (surface: (typeof SURFACES)[number]) => (surface === 'terminal' ? /^━━ 詳細/ : /^詳細━$/)
+const images = async (ui: Ui) => walk(await ui.drawn()).filter(one => one.type === 'Svg')
 
 test('a launched agent shows in 動いている with its chip and model, opens its detail, and moves to 済み when it ends, on terminal and desktop', async ($, on) => {
   const { clock } = world(on, { 'f.todo.md': FEATURE })
@@ -146,15 +159,16 @@ test('a launched agent shows in 動いている with its chip and model, opens i
     // On a graphical surface the chip and the model are Texts beside the Button, which holds the description alone.
     expect((await ui.find({ key: 'agent:a1@board' }))?.text).toBe(terminal ? ' poteto  opus' : undefined)
     expect((await ui.find({ key: 'agent:a1@desc' }))?.text).toBe(terminal ? ' 段階名の表を埋める' : '段階名の表を埋める')
-    expect(await row(ui, /main/)).toMatch(terminal ? /^ まだない +│ main +$/ : /^まだない│main$/)
-    expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ +│ poteto  opus 段階名の表を埋める +$/ : /^│potetoopus段階名の表を埋める$/)
+    // On a graphical surface the board's halves are side by side with one standing line, so only the head row reads │.
+    expect(await row(ui, /main/)).toMatch(terminal ? /^ まだない +│ main +$/ : /^まだないmain$/)
+    expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ +│ poteto  opus 段階名の表を埋める +$/ : /^potetoopus段階名の表を埋める$/)
     await ui.press({ key: terminal ? 'agent:a1@board' : 'agent:a1@desc' })
     expect(await shown(ui, /^model:/)).toMatch(/^model: opus/)
     expect(await row(ui, /^model:/)).toBe(`model: opus (${MODEL}) · effort: xhigh`)
     expect(await row(ui, /^起動したもの/)).toBe('起動したもの: main · 18:00 に起動')
-    expect(await row(ui, /^━━ 詳細/)).toBeDefined()
+    expect(await row(ui, detailHead(surface))).toBeDefined()
     await ui.press({ key: 'agent:a1@close' })
-    expect(await row(ui, /^━━ 詳細/)).toBeUndefined()
+    expect(await row(ui, detailHead(surface))).toBeUndefined()
     await ui.unmount()
   }
   await $.turn.complete({ agentId: 'a1', answer: '表を埋めた', durationMs: 12_000, isAborted: false, turnId: 't2', reason: 'answer' })
@@ -211,12 +225,13 @@ test('pressing a step name opens that step under 詳細 and marks its segment, a
     await ui.press({ key: 'step:5@name' })
     expect(await row(ui, /^5 確認/)).toBe('5 確認  実際の画面で動きを確かめる')
     expect(await row(ui, /^5\. Verify/)).toBe('5. Verify on the real surface.')
+    expect(await row(ui, detailHead(surface))).toBeDefined()
     const underlined = (await ui.findAll({ type: 'Text' })).filter(one => one.props.underline === true).map(one => one.text)
     expect(underlined).toEqual(surface === 'terminal' ? [expect.stringMatching(/^█+$/), '確認'] : ['確認'])
-    // A segment is a coloured Box on a graphical surface, so only the terminal has a Button for it.
+    // A segment is an image on a graphical surface, so only the terminal has a Button for it.
     expect((await ui.find({ key: 'step:5@bar' })) !== undefined).toBe(surface === 'terminal')
     await ui.press({ key: surface === 'terminal' ? 'step:5@bar' : 'step:5@name' })
-    expect(await row(ui, /^━━ 詳細/)).toBeUndefined()
+    expect(await row(ui, detailHead(surface))).toBeUndefined()
     await ui.unmount()
   }
 })
@@ -245,9 +260,21 @@ test('the loud ⏸ あなたの番 shows while nobody works, and goes quiet whil
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await screen(ui))[0]).toMatch(/^ ⏸ あなたの番 {1,2}作業の見える化/)
-    const mark = await ui.find({ type: 'Text', text: /^ ?⏸ $/ })
-    expect(mark?.props.backgroundColor).toBe('warning')
+    if (surface === 'terminal') {
+      expect((await screen(ui))[0]).toMatch(/^ ⏸ あなたの番 {1,2}作業の見える化/)
+      expect((await ui.find({ type: 'Text', text: /^ ?⏸ $/ }))?.props.backgroundColor).toBe('warning')
+    } else {
+      // The amber is the badge image's; the ⏸ bars and the words are laid over it. The owner's task is marked with the
+      // loud ⏸ in its amber square.
+      expect((await screen(ui))[0]).toMatch(/^⏸あなたの番作業の見える化/)
+      expect(await row(ui, /詳しい表示/)).toBe('⏸あなた詳しい表示を見て判断する')
+      expect((await images(ui)).filter(one => one.props.alt === '⏸' && String(one.props.source).includes('class="f-waiting"'))).toHaveLength(1)
+      const badge = (await images(ui)).find(one => one.props.alt === 'あなたの番')
+      expect(badge?.props.source).toContain('class="f-waiting"')
+      const words = walk(await ui.drawn()).find(one => one.type === 'Text' && one.text === 'あなたの番')
+      expect(words?.props).toMatchObject({ color: 'inverseText', weight: 'semibold', size: 'caption' })
+      expect(words?.overImage).toBe(true)
+    }
     await ui.unmount()
   }
   await $.turn.start({ text: 'go', turnId: 't1' })
@@ -257,6 +284,10 @@ test('the loud ⏸ あなたの番 shows while nobody works, and goes quiet whil
   expect((await screen(ui))[0]).toMatch(/^▶ 作業の見える化/)
   expect((await ui.find({ type: 'Text', text: /^⏸ $/ }))?.props.backgroundColor).toBeUndefined()
   await ui.unmount()
+  const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await screen(desktop))[0]).toMatch(/^▶作業の見える化/)
+  expect((await images(desktop)).filter(one => one.props.alt === 'あなたの番')).toEqual([])
+  await desktop.unmount()
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.settle()
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -297,9 +328,11 @@ test('after claude --continue the transcript\'s agents sit in 済み marked 復�
     const ui = await $.ui.mount({ ...PANE, surface })
     const terminal = surface === 'terminal'
     expect(await row(ui, /^済み/)).toMatch(terminal ? /^済み ▮ 復元 +│動いている +$/ : /^済み▮復元│動いている$/)
-    expect(await row(ui, /main/)).toMatch(terminal ? /^ main +│ なし +$/ : /^main│なし$/)
-    expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ poteto  opus 前の仕事 +│ +$/ : /^potetoopus前の仕事│$/)
-    expect(await row(ui, /^ ?◆/)).toMatch(terminal ? /^ ◆1 +│/ : /^◆1│$/)
+    expect(await row(ui, /main/)).toMatch(terminal ? /^ main +│ なし +$/ : /^mainなし$/)
+    expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ poteto  opus 前の仕事 +│ +$/ : /^potetoopus前の仕事$/)
+    expect(await row(ui, /^ ?◆/)).toMatch(terminal ? /^ ◆1 +│/ : /^◆1$/)
+    // 復元 is a Button laid over its outlined image.
+    if (!terminal) expect(walk(await ui.drawn()).find(one => one.type === 'Button' && one.props.key === 'rebuilt@head')?.overImage).toBe(true)
     await ui.press({ key: terminal ? 'agent:r1@board' : 'agent:r1@desc' })
     expect(await row(ui, /^起動したもの/)).toBe('起動したもの: main · 時刻 不明')
     expect(await row(ui, /^model:/)).toBe(`model: opus (${MODEL}) · effort: high`)
@@ -317,10 +350,14 @@ test('a stopped record alone is shown struck with ✕ on its open tasks, and bes
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     const terminal = surface === 'terminal'
-    expect((await screen(ui))[0]).toBe(terminal ? ' ⏸ あなたの番  ✕ 外部モデルを選択式にできるかの調査' : ' ⏸ あなたの番 ✕外部モデルを選択式にできるかの調査')
-    // The terminal strikes the title through; a native button drops that, so on desktop the ✕ before it carries the state.
+    expect((await screen(ui))[0]).toBe(terminal ? ' ⏸ あなたの番  ✕ 外部モデルを選択式にできるかの調査' : '⏸あなたの番✕外部モデルを選択式にできるかの調査')
+    // The terminal strikes the title through; a native button drops that, so on desktop the ✕ icon before it carries the state.
     if (terminal) expect((await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ }))?.props.strikethrough).toBe(true)
-    else expect((await ui.find({ type: 'Text', text: /^✕$/ }))?.props.color).toBe('inactive')
+    else {
+      const title = (((await ui.drawn()) as unknown as Drawn).children ?? [])[0]
+      expect(walk(title).filter(one => one.type === 'Svg').map(one => one.props.alt)).toEqual(['あなたの番', '⏸', '✕'])
+      expect(await ui.find({ type: 'Text', text: /✕/ })).toBeUndefined()
+    }
     expect(await row(ui, /各クライアント/)).toBe(terminal ? ' ✕ 各クライアントのモデル一覧を数える' : '✕各クライアントのモデル一覧を数える')
     await ui.unmount()
   }
@@ -343,7 +380,7 @@ test('an empty .audit says there is no record and still draws the board, on term
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await shown(ui, /がありません/)).toBe('◇ /proj/.audit に作業の記録 (*.todo.md) がありません')
-    expect(await row(ui, /main/)).toMatch(surface === 'terminal' ? /^ main +│ なし +$/ : /^main│なし$/)
+    expect(await row(ui, /main/)).toMatch(surface === 'terminal' ? /^ main +│ なし +$/ : /^mainなし$/)
     await ui.unmount()
   }
 })
@@ -397,17 +434,17 @@ test('in a 53-column terminal pane no drawn line runs past the body and every st
   await ui.unmount()
 })
 
-test('on desktop the pane is flex boxes: colour and state sit outside every Button, each step is a column of segment over its full name, the task list and the cards of each half are tables whose cells line up, and every terminal key presses but the four items drawn as Texts', async ($, on) => {
+test('on desktop the pane is caption text, images and flex boxes: every fixed shape is an image carrying both schemes, a shape that presses has its Button laid over it, the task list and the cards of each half are tables whose cells line up, a half\'s chips are one width, and every terminal key presses but the four items drawn as Texts', async ($, on) => {
   const { clock } = world(on, { 'f.todo.md': FEATURE }, {
     bash: command =>
       command.startsWith('git commit')
-        ? { stdout: '[main 1a2b3c4] 表を足す', stderr: '', interrupted: false, gitOperation: { commit: { sha: '1a2b3c4d5e6f', kind: 'committed', branch: 'main' } } }
+        ? { stdout: '[main 1a2b3c4] 表を足す', stderr: '', interrupted: false, gitOperation: { commit: { sha: '1a2b3c4d5e6f', kind: 'committed', branch: 'main' }, pr: { number: 7, action: 'created', url: 'https://x/pull/7' } } }
         : { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' },
   })
   await openTrack($)
   await $.turn.start({ text: 'go', turnId: 't1' })
   await launchAgent($)
-  // a2 runs under a1 with a wider chip, a3 ran and ended with a seat launched beside it, and a commit is counted.
+  // a2 runs under a1 with a wider chip, a3 ran and ended with a seat launched beside it, and a commit with its PR is counted.
   await $.tool.call({ ...AGENT_CALL, tool_use_id: 'tu2', agentId: 'a1', subagent_type: 'general-purpose', description: '下で調べる' })
   await $.agent.spawn({ ...SPAWN, tool_use_id: 'tu2', parentAgentId: 'a1', subagentType: 'general-purpose', description: '下で調べる' })
   await $.tool.call({ ...AGENT_CALL, tool_use_id: 'tu3', description: '先に終えた' })
@@ -422,34 +459,48 @@ test('on desktop the pane is flex boxes: colour and state sit outside every Butt
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const tree = (await ui.drawn()) as unknown as Drawn
   const seen = walk(tree)
-  for (const one of seen.filter(one => one.type === 'Text' && one.inButton)) {
-    expect(one.props.color, one.text).toBeUndefined()
+
+  // Every Text is caption size and none carries a background; inside a Button none carries what a native button drops.
+  const texts = seen.filter(one => one.type === 'Text')
+  for (const one of texts) {
+    expect(one.props.size, one.text).toBe('caption')
     expect(one.props.backgroundColor, one.text).toBeUndefined()
+    if (!one.inButton) continue
+    expect(one.props.color, one.text).toBeUndefined()
     expect(one.props.strikethrough, one.text).toBeUndefined()
   }
-  expect(seen.filter(one => one.type === 'Text' && !one.inButton && (one.props.color !== undefined || one.props.backgroundColor !== undefined)).length).toBeGreaterThan(8)
-  // A coloured label holds no padding spaces, since a desktop Text drops them; its colour sits on a padded Box.
-  expect(seen.filter(one => one.type === 'Text' && /^ .* $/.test(one.text) && one.props.backgroundColor !== undefined && one.text.trim() !== '⏸ あなたの番').map(one => one.text)).toEqual([])
-  // The terminal's keys, less the bar segments, the agent chips, the playbook prefix and the legend line, which are Texts here.
+  // The colour sits in the images, each carrying both schemes. A Button holds only text, so a shape that presses is an
+  // image with its Button laid over it in an absolute Box.
+  const svgs = seen.filter(one => one.type === 'Svg')
+  expect(svgs.length).toBeGreaterThan(20)
+  for (const one of svgs) expect(String(one.props.source), String(one.props.alt)).toContain(CSS)
+  expect(svgs.filter(one => one.inButton)).toEqual([])
+  expect(seen.filter(one => one.type === 'Button' && one.overImage).map(one => one.props.key)).toEqual(['seats:a3@board', 'activity@board'])
+
+  // The terminal's keys, less the bar segments, the agent chips, the playbook prefix and the legend line, which are
+  // Texts here, and with the ▲ count, which is a Button of its own here.
   const desktopKeys = (await ui.findAll({ type: 'Button' })).map(one => one.key ?? '')
   expect(desktopKeys.filter((key, i) => desktopKeys.indexOf(key) !== i)).toEqual([])
   const textHere = (key: string) => key.endsWith('@bar') || (key.startsWith('agent:') && key.endsWith('@board')) || key === 'legend@legend'
-  expect([...desktopKeys].sort()).toEqual(terminalKeys.filter(key => !textHere(key)).sort())
+  expect([...desktopKeys].sort()).toEqual([...terminalKeys.filter(key => !textHere(key)), 'changes@pr'].sort())
+
+  // Each step is a column of its strip over its full name, the strip saying the step's state.
   const rows = (tree.children ?? []) as Drawn[]
   const bar = rows[1]!
+  expect(bar.props.alignItems).toBe('flex-end')
   expect(unwrappedLines(bar.children![0]).join('')).toBe('Feature')
   const columns = (bar.children as Drawn[]).filter(kid => kid.props.flexDirection === 'column')
   expect(columns).toHaveLength(FEATURE_STEPS.length)
   columns.forEach((column, i) => {
-    const [segment, name] = column.children as Drawn[]
+    const [strip, name] = column.children as Drawn[]
     expect(column.props.flexGrow).toBe(cols(FEATURE_STEPS[i]!))
-    expect(segment!.type).toBe('Box')
+    expect(strip!.type).toBe('Svg')
+    expect(Number(strip!.props.width)).toBeGreaterThan(est(FEATURE_STEPS[i]!))
     expect(name!.type).toBe('Button')
     expect(name!.props.key).toBe(`step:${i + 1}@name`)
     expect(unwrappedLines(name).join('')).toBe(FEATURE_STEPS[i])
   })
-  expect(columns.map(column => (column.children![0] as Drawn).props.backgroundColor)).toEqual(['success', 'subtle', 'success', 'success', 'text', 'inactive', 'inactive', 'inactive'])
-  expect(unwrappedLines(columns[1]!.children![0]).join('')).toBe('⊘')
+  expect(columns.map(column => (column.children![0] as Drawn).props.alt)).toEqual(['済み', '省いた', '済み', '済み', 'いま', 'これから', 'これから', 'これから'])
   const elements = (row: Drawn): Drawn[] => (row.children ?? []).flat(Infinity).filter((kid): kid is Drawn => typeof kid === 'object' && kid !== null)
   const nodes = (node: Drawn): Drawn[] => [node, ...elements(node).flatMap(nodes)]
 
@@ -459,7 +510,7 @@ test('on desktop the pane is flex boxes: colour and state sit outside every Butt
   const list = rows.find(isTable)!
   const board = rows.find(row => elements(row).some(kid => kid.props.width === '50%'))!
   const [left, right] = elements(board)
-  const [bars, content] = elements(right!)
+  const [line, content] = elements(right!)
   const doneCards = elements(left!).find(isTable)!
   const runningCards = elements(content!).find(isTable)!
   expect(nodes(tree).filter(isTable)).toEqual([list, doneCards, runningCards])
@@ -473,41 +524,59 @@ test('on desktop the pane is flex boxes: colour and state sit outside every Butt
     for (const cell of columns.flatMap(elements)) expect(cell.props.height).toBe(height)
   }
 
-  // The list: every task's text Button sits in the third column, cut with …, after its centred mark and あなた.
+  // The list: every task's text Button sits in the third column, cut with …, after its centred mark icon and the
+  // あなた tag, whose word is laid over its image.
   expect(unwrappedLines(list)).toEqual([expect.stringMatching(/^回▪▪第 2 回のやること1\/2記録 \d+分前$/), '✓凡例を記号ごとに並べる', '⏸あなた幅 53 桁のペインで /track を開いて確かめる'])
-  const [marks, asks, texts] = elements(list)
+  const [marks, asks, textCells] = elements(list)
   const taskKeys = (node: Drawn) => walk(node).filter(one => one.type === 'Button' && /^task:\d+:\d+$/.test(String(one.props.key))).length
-  expect([taskKeys(marks!), taskKeys(asks!), taskKeys(texts!)]).toEqual([0, 0, 2])
-  for (const mark of elements(marks!).slice(1)) expect(mark.props.justifyContent).toBe('center')
-  for (const cell of elements(texts!).slice(1)) expect(walk(cell).find(one => one.type === 'Text' && one.inButton)?.props.wrap).toBe('truncate-end')
+  expect([taskKeys(marks!), taskKeys(asks!), taskKeys(textCells!)]).toEqual([0, 0, 2])
+  for (const mark of elements(marks!).slice(1)) {
+    expect(mark.props.justifyContent).toBe('center')
+    expect(elements(mark).map(kid => kid.type)).toEqual(['Svg'])
+  }
+  expect(walk(asks).filter(one => one.type === 'Text').map(one => [one.text, one.overImage])).toEqual([['あなた', true]])
+  for (const cell of elements(textCells!).slice(1)) expect(walk(cell).find(one => one.type === 'Text' && one.inButton)?.props.wrap).toBe('truncate-end')
   // The head's text cell keeps the record's age at its right end, at its own width.
-  const tail = elements(elements(texts!)[0]!).at(-1)!
+  const tail = elements(elements(textCells!)[0]!).at(-1)!
   expect(unwrappedLines(tail).join('')).toMatch(/^記録 \d+分前$/)
   expect(tail.props.flexShrink).toBe(0)
   expect(walk(tail).find(one => one.type === 'Text')?.props.wrap).toBe('truncate-end')
 
-  // The board: two half-width columns, the right one starting with a │ for every line of the longer half. Every
-  // line of both halves and every │ is one cell high with the same gap, so each │ sits beside its line.
+  // The board: two half-width columns of lines one cell high with the same gap. The right half starts with one
+  // standing line image that its Box cuts to the half's height, and no │ is a Text.
   expect([left!.props.width, right!.props.width]).toEqual(['50%', '50%'])
-  expect(unwrappedLines(board)).toEqual(['済み▮│動いている▮▮', 'potetoopus◇1先に終えた│main', '◆1│potetoopus段階名の表を埋める', '│└generalopus下で調べる'])
-  expect(elements(bars!).map(one => unwrappedLines(one).join(''))).toEqual(['│', '│', '│', '│'])
-  for (const line of [...elements(left!), ...elements(bars!), ...elements(content!)].filter(one => !isTable(one))) expect(line.props.height).toBe(height)
-  for (const box of [left!, bars!, content!, ...elements(doneCards), ...elements(runningCards)]) expect(box.props.rowGap).toBe('xs')
-  // A card's chip is a cell in its colour that fills the chip column with its label in the middle, so a half's chips
-  // are one width; a nested chip starts after its └ and grows to the same right edge.
-  const chips = elements(elements(runningCards)[0]!)
-  expect(chips.map(one => unwrappedLines(one).join(''))).toEqual(['main', 'poteto', '└general'])
-  const [main, poteto, nested] = chips
-  expect(main!.props).toMatchObject({ backgroundColor: 'claude', paddingX: 1, justifyContent: 'center' })
-  expect(walk(main).filter(one => one.type === 'Button').map(one => one.props.key)).toEqual(['activity@board'])
-  expect(poteto!.props).toMatchObject({ backgroundColor: 'suggestion', paddingX: 1, justifyContent: 'center' })
-  expect(walk(poteto).some(one => one.type === 'Button')).toBe(false)
-  expect(nested!.props.backgroundColor).toBeUndefined()
-  expect(elements(nested!)[1]!.props).toMatchObject({ backgroundColor: 'suggestion', paddingX: 1, justifyContent: 'center', flexGrow: 1 })
-  expect(elements(elements(doneCards)[0]!)[0]!.props).toMatchObject({ backgroundColor: 'inactive', paddingX: 1, justifyContent: 'center' })
+  expect(unwrappedLines(left)).toEqual(['済み▮', 'potetoopus1先に終えた', '◆1▲1'])
+  expect(unwrappedLines(content)).toEqual(['動いている▮▮', 'main', 'potetoopus段階名の表を埋める', '└generalopus下で調べる'])
+  expect(right!.props.alignItems ?? 'stretch').toBe('stretch')
+  expect(line!.props).toMatchObject({ width: 1, overflow: 'hidden' })
+  expect(line!.props.height).toBeUndefined()
+  expect(elements(line!).map(one => [one.type, one.props.alt, one.props.width])).toEqual([['Svg', '│', 1]])
+  expect(walk(right).filter(one => one.type === 'Text' && one.text.includes('│'))).toEqual([])
+  for (const one of [...elements(left!), ...elements(content!)].filter(one => !isTable(one))) expect(one.props.height).toBe(height)
+  for (const box of [left!, content!, ...elements(doneCards), ...elements(runningCards)]) expect(box.props.rowGap).toBe('xs')
+  // A half's chips are images of one width, its widest name's; a running chip is in its own colour with inverseText
+  // words, a done one grey with the default words, and main's words are its Button. A nested chip comes after its └.
+  const chips = (table: Drawn) => walk(elements(table)[0]).filter(one => one.type === 'Svg' && one.props.alt !== '└')
+  const paintOf = (one: Seen) => /class="f-(\w+)"/.exec(String(one.props.source))?.[1]
+  const [running, done] = [chips(runningCards), chips(doneCards)]
+  expect(running.map(one => [one.props.alt, paintOf(one)])).toEqual([['main', 'main'], ['poteto', 'agent'], ['general', 'agent']])
+  expect(done.map(one => [one.props.alt, paintOf(one)])).toEqual([['poteto', 'grey']])
+  expect(new Set(running.map(one => one.props.width)).size).toBe(1)
+  expect(Number(running[0]!.props.width)).toBeGreaterThan(est('general'))
+  expect(Number(done[0]!.props.width)).toBeLessThan(Number(running[0]!.props.width))
+  const words = (table: Drawn) => walk(elements(table)[0]).filter(one => (one.type === 'Text' && !one.inButton) || one.type === 'Button').map(one => [one.type, one.text, one.props.color, one.overImage])
+  expect(words(runningCards)).toEqual([['Button', 'main', undefined, true], ['Text', 'poteto', 'inverseText', true], ['Text', 'general', 'inverseText', true]])
+  expect(words(doneCards)).toEqual([['Text', 'poteto', undefined, true]])
+  expect(elements(elements(elements(runningCards)[0]!)[2]!).map(one => [one.type, one.props.alt])).toEqual([['Svg', '└'], ['Box', undefined]])
+  // The seats chip draws ◇ in its image and lays its number's Button over it.
+  expect(walk(doneCards).filter(one => one.type === 'Svg' && String(one.props.alt).startsWith('◇')).map(one => one.props.alt)).toEqual(['◇1'])
+  expect((await ui.find({ key: 'seats:a3@board' }))?.text).toBe('1')
+  // Each count is its icon against its own number's Button; ▲ after ◆ presses at changes@pr and opens the same block.
+  const counts = elements(left!).at(-1)!
+  expect(walk(counts).filter(one => one.type === 'Svg' || one.type === 'Button').map(one => (one.type === 'Svg' ? one.props.alt : one.props.key))).toEqual(['◆', 'changes@count', '▲', 'changes@pr'])
 
   // The divider is 実行, a rule and the time on one line: the two texts keep their width and never wrap, and the
-  // rule alone shrinks.
+  // rule, a line image its Box cuts, alone shrinks.
   const divider = rows.find(row => unwrappedLines(row).join('').startsWith('実行'))!
   const [label, rule, time] = elements(divider)
   expect(divider.props.alignItems).toBe('center')
@@ -517,22 +586,31 @@ test('on desktop the pane is flex boxes: colour and state sit outside every Butt
   }
   expect(unwrappedLines(time).join('')).toMatch(/^\d\d:\d\d \+\d+分$/)
   expect(rule!.props).toMatchObject({ flexGrow: 1, flexShrink: 1, minWidth: 0, height: 1, overflow: 'hidden' })
-  expect(walk([label, time]).filter(one => one.type === 'Text' && one.text.includes('━'))).toEqual([])
+  expect(elements(rule!).map(one => [one.type, one.props.alt])).toEqual([['Svg', '━']])
   expect(elements(divider)).toHaveLength(3)
-  // The footer's ▸ is a Text before each Button, so the row starts at the left edge as the lines above it do.
+  // The legend is LEGEND item by item, each the icon of its first character against the rest as words.
+  const legend = rows.find(row => unwrappedLines(row).join('').startsWith('✓済み'))!
+  expect(unwrappedLines(legend).join('')).toBe(LEGEND.replaceAll(' ', ''))
+  expect(elements(legend)).toHaveLength(LEGEND.split(' ').length)
+  for (const item of elements(legend)) expect(elements(item).map(kid => kid.type)).toEqual(['Svg', 'Text'])
+  // The footer's ▸ is an icon before each Button, so the row starts at the left edge as the lines above it do.
   expect(await row(ui, /^▸/)).toMatch(/^▸ほかのタスク 0▸決めたこと \d+▸記号閉じる$/)
-  expect(walk(rows.at(-1)).filter(one => one.type === 'Text' && one.text === '▸').map(one => one.inButton)).toEqual([false, false, false])
+  expect(walk(rows.at(-1)).filter(one => one.type === 'Svg').map(one => [one.props.alt, one.inButton])).toEqual([['▸', false], ['▸', false], ['▸', false]])
   expect((await ui.find({ key: 'history@foot' }))?.text).toBe('ほかのタスク 0')
   expect((await ui.find({ key: 'close@foot' }))?.text).toBe('閉じる')
+
+  await ui.press({ key: 'changes@pr' })
+  expect(await row(ui, /PR #7/)).toMatch(/^.+ PR #7 created main https:\/\/x\/pull\/7$/)
   await ui.press({ key: 'step:5@name' })
-  expect(await row(ui, /^━━ 詳細/)).toBeDefined()
+  expect(await row(ui, /^詳細━$/)).toBeDefined()
   expect(await row(ui, /^5 確認/)).toBe('5 確認  実際の画面で動きを確かめる')
   expect((await ui.find({ key: 'step:5@detail' }))?.text).toBe('▾ 5 確認')
   await ui.press({ key: 'agent:a1@desc' })
   expect(await row(ui, /^model:/)).toBe(`model: opus (${MODEL}) · effort: xhigh`)
   expect((await ui.find({ key: 'agent:a1@detail' }))?.text).toBe('▾ poteto opus 段階名の表を埋める')
+  for (const one of walk(await ui.drawn()).filter(one => one.type === 'Text')) expect(one.props.size, one.text).toBe('caption')
   await ui.press({ key: 'agent:a1@close' })
-  expect(await row(ui, /^━━ 詳細/)).toBeUndefined()
+  expect(await row(ui, /^詳細━$/)).toBeUndefined()
   await ui.unmount()
 })
 
