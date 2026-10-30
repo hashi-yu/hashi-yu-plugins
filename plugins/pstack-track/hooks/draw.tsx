@@ -4,12 +4,13 @@
 //   no key of their own is one Button around the whole row.
 // - Every other surface draws a proportional face and its own native button, which drops the colour, background and
 //   strikethrough of the Texts inside it. So it lays the View out with flex boxes and counts no cells. A fixed shape
-//   nobody presses (a state mark, a chip, a step's strip, a rule) is an image from art.ts, which switches its own
-//   colours with the scheme, since an image does not read the theme. A shape that presses is that image with a Button
-//   laid over it, since a Button holds only text. A shape is as wide as est() guesses its words at caption size, the
-//   one text size here. The task list and the cards of each half are tables, one column Box per column with every
-//   cell one height, so a column is as wide as its widest cell and its cells line up across rows with no width
-//   measured. A long text is cut with … by its Box instead of pushing the row wider.
+//   (a state mark, a chip, a step's strip, a rule) is an image from art.ts, which switches its own colours with the
+//   scheme, since an image does not read the theme. A chip draws its name in the image; one that presses (main, ◇n,
+//   復元) has a Button laid over it that shows nothing and is named by the chip's words, since a Button holds only
+//   text. A shape is as wide as est() guesses its words at caption size, the one text size here. The task list and
+//   the cards of each half are tables, one column Box per column with every cell one height, so a column is as wide
+//   as its widest cell and its cells line up across rows with no width measured. A long text is cut with … by its
+//   Box instead of pushing the row wider.
 
 import type { BoxProps, ButtonProps, ElementConstructor, RenderSurface, SvgProps, TextProps } from 'claude-code'
 
@@ -177,13 +178,24 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
     const art = iconOf(mark)
     return art === undefined ? text(mark) : img(art)
   }
-  /** A shape with words laid over its middle: the image draws the shape and the pane the words, so a shape that
-   *  presses is an image under a Button. */
+  /** A shape with words laid over its middle: the image draws the shape and the pane the words. */
   const over = (shape: Art, top: Kid) => (
     <Box flexShrink={0}>
       {img(shape)}
       <Box position="absolute" top={0} left={0} right={0} bottom={0} flexDirection="row" justifyContent="center" alignItems="center">
         {top}
+      </Box>
+    </Box>
+  )
+  /** A chip that presses: its image, words and all, under a Button stretched over the whole of it. The Button shows
+   *  one zero-width character and takes the chip's words as its label, so a reader hears the name the image shows. */
+  const pressable = (shape: Art, id: string, key: PressKey) => (
+    <Box flexShrink={0}>
+      {img(shape)}
+      <Box position="absolute" top={0} left={0} right={0} bottom={0} flexDirection="column" alignItems="stretch" justifyContent="center">
+        <Button key={id} plain label={shape.alt} onPress={pressFor(key)}>
+          <Text {...CAPTION}>{'\u200B'}</Text>
+        </Button>
       </Box>
     </Box>
   )
@@ -248,13 +260,13 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
     </Box>
   )
 
-  /** The head, then one row per task: its mark, the あなた tag on the owner's tasks, and its text. The head's text
-   *  cell holds the count and, pushed to the right end, the record's age. */
+  /** The head, then one row per task: its mark, the あなた tag on the owner's tasks, and its text. The head leaves
+   *  the mark and tag cells empty; its text cell holds the count and, pushed to the right end, the record's age. */
   const list = (l: TaskList) =>
     table([
       [
-        cell([text('回', { dimColor: true })]),
-        cell([img(dots('▪', l.rounds.map(n => (n === l.round ? 'now' : 'faint'))))]),
+        cell([]),
+        cell([]),
         cell([
           button('rounds@head', 'rounds', `第 ${l.round} 回のやること`, { dim: true }),
           text(`${l.done}/${l.total}`, { dimColor: true }),
@@ -279,11 +291,11 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
     ])
 
   /** A card as a row of its half's table: the chip, the model with the seats chip, the description. main has only the
-   *  chip and its seats. Every chip of a half is the given width; a nested one comes after its └. */
+   *  chip and its seats, and both press. Every chip of a half is the given width; a nested one comes after its └. */
   const cardCells = (card: Card, width: number): Kids => {
-    const seats = card.seats === null ? [] : [over(seat(card.seats.n, card.seats.running), <Box paddingLeft={1}>{button(`${card.seats.key}@board`, card.seats.key, `${card.seats.n}`)}</Box>)]
-    if (card.kind === 'main') return [cell([over(chip('main', width, card.running ? 'main' : 'grey'), button('activity@board', 'activity', 'main'))]), cell(seats), cell([])]
-    const shape = over(chip(card.chip, width, card.running ? 'agent' : 'grey'), text(card.chip, card.running ? { color: 'inverseText' } : {}))
+    const seats = card.seats === null ? [] : [pressable(seat(card.seats.n, card.seats.running), `${card.seats.key}@board`, card.seats.key)]
+    if (card.kind === 'main') return [cell([pressable(chip('main', width, card.running ? 'main' : 'grey'), 'activity@board', 'activity')]), cell(seats), cell([])]
+    const shape = img(chip(card.chip, width, card.running ? 'agent' : 'grey'))
     return [
       cell(card.nested ? [img(ICON['└']), shape] : [shape]),
       cell([text(card.model, STYLE[card.running ? 'dim' : 'faint']), ...seats]),
@@ -308,9 +320,9 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
     return [
       cell([
         text(c.label, STYLE.label),
-        ...(c.count > 0 ? [img(dots('▮', Array.from({ length: Math.min(c.count, MAX_MARKS) }, () => 'now' as const)))] : []),
+        ...(c.count > 0 ? [img(dots(Math.min(c.count, MAX_MARKS)))] : []),
         ...(c.count > MAX_MARKS ? [text(`${c.count}`, { dimColor: true })] : []),
-        ...(c.rebuilt ? [over(outline('復元'), button('rebuilt@head', 'rebuilt', '復元'))] : []),
+        ...(c.rebuilt ? [pressable(outline('復元'), 'rebuilt@head', 'rebuilt')] : []),
       ]),
       ...(cards.length === 0 ? [] : [table(cards.map(card => cardCells(card, width)), 'xs')]),
       ...c.rows.flatMap(r => {
@@ -320,18 +332,19 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
       }),
     ]
   }
-  /** Two half-width columns of lines one cell high with the same gap. The right half starts with one standing line,
-   *  stretched to the taller half and cut there by its Box. */
+  /** Two half-width columns of lines one cell high with the same gap. The right half's left edge is one standing line
+   *  out of the flow, its Box spanning the half from top to bottom and cutting the line there, so the board is as tall
+   *  as its lines and no taller; the half's lines start past it. */
   const board = (b: Board) => (
     <Box flexDirection="row">
       <Box width="50%" minWidth={0} overflow="hidden" flexDirection="column" alignItems="stretch" rowGap="xs">
         {half(b.done)}
       </Box>
-      <Box width="50%" minWidth={0} overflow="hidden" flexDirection="row" columnGap="sm">
-        <Box width={1} overflow="hidden" flexShrink={0}>
+      <Box width="50%" minWidth={0} overflow="hidden" flexDirection="row">
+        <Box position="absolute" top={0} bottom={0} left={0} width={1} overflow="hidden">
           {img(VLINE)}
         </Box>
-        <Box flexDirection="column" alignItems="stretch" rowGap="xs" flexGrow={1} minWidth={0}>
+        <Box flexDirection="column" alignItems="stretch" rowGap="xs" flexGrow={1} minWidth={0} paddingLeft="sm">
           {half(b.running)}
         </Box>
       </Box>

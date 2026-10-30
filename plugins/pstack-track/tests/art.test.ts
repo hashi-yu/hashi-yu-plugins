@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { CSS, HLINE, ICON, LOUD, PAINT, VLINE, badge, chip, chipWidth, dots, est, iconOf, outline, seat, strip, tag } from '../hooks/art'
-import type { Art } from '../hooks/art'
+import type { Art, Paint } from '../hooks/art'
 import { LEGEND, TASK_MARK } from '../hooks/board'
 import type { StepState } from '../types'
 
@@ -19,12 +19,13 @@ const EVERY: Art[] = [
   seat(12, false),
   outline('復元'),
   ...STATES.map(state => strip('確認', state)),
-  dots('▪', ['plan', 'now']),
-  dots('▮', ['now']),
+  dots(2),
+  dots(1),
   HLINE,
   VLINE,
 ]
 const [DARK = '', LIGHT = ''] = CSS.split('@media (prefers-color-scheme: light)')
+const paintOf = (name: string) => (Object.hasOwn(PAINT, name) ? PAINT[name as Paint] : undefined)
 
 /** WCAG contrast of two #rrggbb colours. */
 function contrast(a: string, b: string): number {
@@ -77,18 +78,39 @@ test('every image is one svg document of its own size, carrying both schemes, an
   }
 })
 
-test('the ink of the marks turns from light to dark with the scheme, a running chip reads with dark or light words in both, and a done chip is grey under the default text', () => {
+test('the ink of the marks turns from light to dark with the scheme', () => {
   expect(contrast(PAINT.now[0], '#000000')).toBeGreaterThan(12)
   expect(contrast(PAINT.now[1], '#FFFFFF')).toBeGreaterThan(12)
-  for (const paint of ['agent', 'main', 'seat'] as const) {
-    for (const colour of PAINT[paint]) {
-      expect(contrast(colour, '#000000'), `${paint} ${colour} under black`).toBeGreaterThan(3)
-      expect(contrast(colour, '#FFFFFF'), `${paint} ${colour} under white`).toBeGreaterThan(3)
-    }
+})
+
+test('a chip draws its name inside it, white on a running chip and light-on-dark or dark-on-light on a done one, readable in both schemes', () => {
+  const words = (one: Art) => /<text [^>]*class="f-(\w+)"[^>]*>([^<]*)<\/text>/.exec(one.source)
+  const cases = [
+    [chip('main', 60, 'main'), 'main', 'ink', 3],
+    [chip('poteto', 60, 'agent'), 'poteto', 'ink', 3],
+    [chip('general', 60, 'grey'), 'general', 'now', 7],
+    [seat(3, true), '3', 'ink', 3],
+    [seat(12, false), '12', 'now', 7],
+  ] as const
+  for (const [one, label, ink, least] of cases) {
+    expect(one.alt).toContain(label)
+    expect(words(one)?.slice(1), one.alt).toEqual([ink, label])
+    const fill = paintOf(/<rect [^>]*class="f-(\w+)"/.exec(one.source)?.[1] ?? '') ?? ['', '']
+    expect(contrast(fill[0], PAINT[ink][0]), `${one.alt} dark`).toBeGreaterThan(least)
+    expect(contrast(fill[1], PAINT[ink][1]), `${one.alt} light`).toBeGreaterThan(least)
   }
-  expect(PAINT.grey).toEqual(['#444441', '#D3D1C7'])
-  expect(contrast(PAINT.grey[0], '#FFFFFF')).toBeGreaterThan(7)
-  expect(contrast(PAINT.grey[1], '#000000')).toBeGreaterThan(7)
+  // 復元 is outlined, its words in the outline's colour.
+  expect(words(outline('復元'))?.slice(1)).toEqual(['label', '復元'])
+  // The words are caption size in the system face, centred on the chip.
+  for (const one of [chip('poteto', 60, 'agent'), outline('復元')]) {
+    expect(one.source).toContain(`x="${one.width / 2}" y="13" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12"`)
+  }
+})
+
+test('a chip\'s name is escaped inside its document, so an & or < in an Agent call\'s name still draws', () => {
+  const one = chip('a&b<c>', 60, 'grey')
+  expect(one.source).toContain('>a&amp;b&lt;c&gt;</text>')
+  expect(one.alt).toBe('a&b<c>')
 })
 
 test('a strip is as wide as its name with room and says its state, and only a skipped one is hatched', () => {
@@ -101,10 +123,9 @@ test('a strip is as wide as its name with room and says its state, and only a sk
   expect(strips.map(one => one.source.includes('url(#h)'))).toEqual([false, true, false, false])
 })
 
-test('dots draw one square per item and say the glyph once per item', () => {
-  const three = dots('▪', ['plan', 'plan', 'now'])
-  expect(three.alt).toBe('▪▪▪')
+test('dots draw one square per card and say ▮ once per card', () => {
+  const three = dots(3)
+  expect(three.alt).toBe('▮▮▮')
   expect([...three.source.matchAll(/<rect x=/g)]).toHaveLength(3)
-  expect(three.width).toBeGreaterThan(dots('▪', ['plan', 'now']).width)
-  expect(dots('▮', ['now', 'now']).alt).toBe('▮▮')
+  expect(three.width).toBeGreaterThan(dots(2).width)
 })
