@@ -1,0 +1,635 @@
+// The domain of "what ran this session": every subagent, external seat, commit, PR and skill the hooks saw, and the
+// main loop's state. One value, written only through reduce(). This module imports no engine value: the parsers at
+// the bottom take the engine's event objects as plain data and return domain events, so every function here runs
+// in a test with no engine.
+
+import type { AgentSpawnInput, AgentSpawnResult, SessionMessage, ToolCallInput, ToolCallResult, TurnCompleteInput, TurnCompleteReason, TurnStartInput } from 'claude-code'
+
+export type Ms = number
+/** The id agent.spawn answers and every loop event carries. Branded so a tool_use_id cannot stand in for it. */
+export type AgentId = string & { readonly __brand: 'AgentId' }
+/** The Agent or Bash tool call's id: the join between tool.call (effort, requested model) and agent.spawn. */
+export type ToolUseId = string & { readonly __brand: 'ToolUseId' }
+export type ActorId = 'main' | AgentId
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+/** live: the hooks saw it. replayed: rebuilt from the transcript after --continue, so it has no times. */
+export type Origin = 'live' | 'replayed'
+
+/** Every unbounded input is clipped at one of these, so the atom stays small whatever the session does. */
+export const CAP = {
+  brief: 2000,
+  report: 2000,
+  call: 120,
+  written: 40,
+  changes: 200,
+  skills: 100,
+  calls: 60,
+  agents: 200,
+  seats: 60,
+} as const
+
+/** Tools whose calls count as an actor's activity. Read, Grep and Glob are left out: they would redraw the pane on
+ *  every file read and tell the owner nothing the description does not. */
+export const NOTABLE_TOOLS: readonly string[] = ['Agent', 'Bash', 'Skill', 'Write', 'Edit', 'NotebookEdit', 'AskUserQuestion']
+
+export type Running = { state: 'running' }
+export type Done = {
+  state: 'done'
+  /** null on a replayed card: the transcript carries no clock. */
+  endedAt: Ms | null
+  durationMs: number | null
+  /** 'unknown' when no turn.complete was heard: a replayed launch whose result the transcript does not hold. */
+  reason: TurnCompleteReason | 'unknown'
+  report: string
+  reportChars: number
+}
+const RUNNING: Running = { state: 'running' }
+
+export type AgentCard = {
+  id: AgentId
+  toolUseId: ToolUseId | null
+  parent: ActorId
+  /** agent.spawn's resolved subagentType: 'pstack:poteto-agent', 'general-purpose', 'Explore', 'fork', ... '?' on a stub. */
+  type: string
+  name: string | null
+  /** The resolved model id from agent.spawn's answer; modelAlias() shortens it for the card. '' on a stub. */
+  model: string
+  /** Request-only: tool.call Agent's effort. null renders as 既定, never as a level. */
+  effort: Effort | null
+  description: string
+  brief: string
+  briefChars: number
+  background: boolean
+  startedAt: Ms | null
+  run: Running | Done
+  lastCall: { at: Ms; text: string } | null
+  written: string[]
+  origin: Origin
+}
+
+export type Seat = {
+  toolUseId: ToolUseId
+  parent: ActorId
+  mode: 'write' | 'readonly'
+  /** The list entry as written: 'opencode:prov/model', 'pi:prov/model' or 'cursor:model'. */
+  entry: string
+  runner: 'opencode' | 'pi' | 'cursor'
+  model: string
+  effort: string
+  promptFile: string
+  brief: string | null
+  /** From the Bash result; the join to the Stop snapshot's background_tasks[].id. */
+  backgroundTaskId: string | null
+  startedAt: Ms | null
+  /** done.how names the route that ended it, so a wrong guess is visible in the detail. */
+  run: Running | { state: 'done'; endedAt: Ms | null; how: 'snapshot' | 'replayed' }
+  origin: Origin
+}
+
+export type PrAction = 'created' | 'edited' | 'merged' | 'commented' | 'closed' | 'reopened' | 'ready' | 'draft' | 'auto-merge-enabled' | 'auto-merge-disabled'
+export type Commit = { kind: 'commit'; toolUseId: ToolUseId; by: ActorId; at: Ms | null; sha: string; branch: string | null; subject: string | null }
+export type Pr = { kind: 'pr'; toolUseId: ToolUseId; by: ActorId; at: Ms | null; number: number; url: string | null; action: PrAction }
+export type Change = Commit | Pr
+export type SkillUse = { toolUseId: ToolUseId; by: ActorId; at: Ms | null; skill: string; args: string | null }
+export type Call = { toolUseId: ToolUseId; at: Ms; tool: string; text: string }
+
+export type Main = {
+  working: boolean
+  since: Ms
+  lastCall: { at: Ms; text: string } | null
+  calls: Call[]
+  written: string[]
+}
+
+/** What tool.call Agent knew before agent.spawn answered. Kept until the spawn joins it, or dropped after PENDING_TTL_MS. */
+export type PendingSpawn = { at: Ms | null; parent: ActorId; effort: Effort | null; requestedModel: string | null; description: string; prompt: string }
+export type Rebuilt = { at: Ms; rows: number; agents: number; nestedDenied: number }
+
+export type Activity = {
+  agents: Record<AgentId, AgentCard>
+  pending: Record<ToolUseId, PendingSpawn>
+  seats: Record<ToolUseId, Seat>
+  changes: Change[]
+  skills: SkillUse[]
+  main: Main
+  /** Set once a transcript replay ran; the 済み head shows 復元 while a replayed card is on the board. */
+  rebuilt: Rebuilt | null
+}
+
+export const EMPTY: Activity = {
+  agents: {},
+  pending: {},
+  seats: {},
+  changes: [],
+  skills: [],
+  main: { working: false, since: 0, lastCall: null, calls: [], written: [] },
+  rebuilt: null,
+}
+
+/** The domain events. Each carries its own clock stamp (null from a replay): the reducer never reads a clock. */
+export type ActivityEvent =
+  | { kind: 'agent.requested'; toolUseId: ToolUseId; at: Ms | null; parent: ActorId; effort: Effort | null; requestedModel: string | null; description: string; prompt: string }
+  | { kind: 'agent.started'; toolUseId: ToolUseId | null; agentId: AgentId; at: Ms | null; parent: ActorId; type: string; name: string | null; model: string; description: string; prompt: string; background: boolean; resumed: boolean; origin: Origin }
+  | { kind: 'agent.ended'; agentId: AgentId; at: Ms | null; durationMs: number | null; reason: TurnCompleteReason | 'unknown'; answer: string }
+  | { kind: 'main.turn'; at: Ms; working: boolean }
+  | { kind: 'call.seen'; toolUseId: ToolUseId; at: Ms; by: ActorId; tool: string; text: string; written: string | null }
+  | { kind: 'commit.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; sha: string; branch: string | null; subject: string | null }
+  | { kind: 'pr.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; number: number; url: string | null; action: PrAction }
+  | { kind: 'skill.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; skill: string; args: string | null }
+  | { kind: 'seat.started'; toolUseId: ToolUseId; at: Ms | null; parent: ActorId; mode: Seat['mode']; entry: string; runner: Seat['runner']; model: string; effort: string; promptFile: string; origin: Origin }
+  | { kind: 'seat.task'; toolUseId: ToolUseId; backgroundTaskId: string }
+  | { kind: 'seat.brief'; toolUseId: ToolUseId; brief: string }
+  | { kind: 'seats.snapshot'; at: Ms; live: readonly { id: string; command: string | null }[] }
+  | { kind: 'rebuilt'; at: Ms; rows: number; agents: number; nestedDenied: number }
+
+/** A pending request older than this with no spawn is dropped (a denied or failed Agent call). */
+export const PENDING_TTL_MS = 10 * 60 * 1000
+
+const chars = (text: string, n: number) => [...text].slice(0, n).join('')
+const clipped = (text: string, n: number) => ({ text: chars(text, n), count: [...text].length })
+
+const stubCard = (id: AgentId): AgentCard => ({
+  id,
+  toolUseId: null,
+  parent: 'main',
+  type: '?',
+  name: null,
+  model: '',
+  effort: null,
+  description: '',
+  brief: '',
+  briefChars: 0,
+  background: false,
+  startedAt: null,
+  run: RUNNING,
+  lastCall: null,
+  written: [],
+  origin: 'live',
+})
+
+const cardWithTool = (agents: Activity['agents'], toolUseId: ToolUseId) => Object.values(agents).find(card => card.toolUseId === toolUseId)
+
+const appendUnique = (list: string[], item: string | null, cap: number) =>
+  item === null || list.includes(item) ? list : [...list, item].slice(-cap)
+
+/**
+ * The one writer. Pure and total: every event on every state returns a state, and the same event applied twice lands
+ * on the same value, so a retry of update() or a replay over live data converges.
+ *
+ * The join rules it keeps:
+ * - agent.requested and agent.started converge in either order. A start with no pending entry makes the card with
+ *   effort null; a request that finds its card patches effort and brief into it.
+ * - agent.ended before its start makes a stub card, which the start then fills; a later start that is not a resume
+ *   never reopens a done card. A resumed start reopens it, and the next end closes it.
+ * - A replayed event (at null) creates an absent card or fills a null field. It never overwrites a time, a run or an
+ *   effort that a live event set, because the rebuild may land after the first live turn began recording.
+ * - seats.snapshot closes every running seat whose backgroundTaskId (or command) is absent, unless the seat started
+ *   after the snapshot was taken.
+ */
+export function reduce(activity: Activity, event: ActivityEvent): Activity {
+  const next = apply(activity, event)
+  const at = 'at' in event ? event.at : null
+  return at === null ? next : { ...next, pending: expire(next.pending, at) }
+}
+
+function apply(a: Activity, ev: ActivityEvent): Activity {
+  switch (ev.kind) {
+    case 'agent.requested': {
+      const card = cardWithTool(a.agents, ev.toolUseId)
+      if (card !== undefined) {
+        const brief = card.brief === '' ? clipped(ev.prompt, CAP.brief) : { text: card.brief, count: card.briefChars }
+        const patched: AgentCard = { ...card, effort: card.effort ?? ev.effort, brief: brief.text, briefChars: brief.count }
+        return { ...a, agents: { ...a.agents, [card.id]: patched } }
+      }
+      const { kind: _kind, toolUseId, ...pending } = ev
+      return { ...a, pending: { ...a.pending, [toolUseId]: pending } }
+    }
+    case 'agent.started': {
+      const pending = ev.toolUseId === null ? undefined : a.pending[ev.toolUseId]
+      const rest = { ...a.pending }
+      if (ev.toolUseId !== null) delete rest[ev.toolUseId]
+      const was = a.agents[ev.agentId]
+      const brief = clipped(ev.prompt !== '' ? ev.prompt : (pending?.prompt ?? ''), CAP.brief)
+      const fresh: AgentCard = {
+        ...stubCard(ev.agentId),
+        toolUseId: ev.toolUseId,
+        parent: ev.parent,
+        type: ev.type,
+        name: ev.name,
+        model: ev.model,
+        effort: pending?.effort ?? null,
+        description: ev.description !== '' ? ev.description : (pending?.description ?? ''),
+        brief: brief.text,
+        briefChars: brief.count,
+        background: ev.background,
+        startedAt: ev.at,
+        origin: ev.origin,
+      }
+      if (was === undefined) return { ...a, pending: rest, agents: capAgents({ ...a.agents, [ev.agentId]: fresh }) }
+      const reopened = ev.resumed && ev.origin === 'live'
+      const card: AgentCard = {
+        ...was,
+        toolUseId: was.toolUseId ?? fresh.toolUseId,
+        parent: was.type === '?' ? fresh.parent : was.parent,
+        type: was.type === '?' ? fresh.type : was.type,
+        name: was.name ?? fresh.name,
+        model: was.model === '' ? fresh.model : was.model,
+        effort: was.effort ?? fresh.effort,
+        description: was.description === '' ? fresh.description : was.description,
+        brief: was.brief === '' ? fresh.brief : was.brief,
+        briefChars: was.brief === '' ? fresh.briefChars : was.briefChars,
+        background: was.background || fresh.background,
+        startedAt: reopened ? ev.at : (was.startedAt ?? ev.at),
+        run: reopened ? RUNNING : was.run,
+        origin: ev.origin === 'live' ? 'live' : was.origin,
+      }
+      return { ...a, pending: rest, agents: { ...a.agents, [ev.agentId]: card } }
+    }
+    case 'agent.ended': {
+      const known = a.agents[ev.agentId]
+      // The transcript also holds this process's own launches, so a replayed end must not close a live card.
+      if (known !== undefined && ev.at === null && (known.origin === 'live' || known.run.state === 'done')) return a
+      const was = known ?? { ...stubCard(ev.agentId), origin: ev.at === null ? ('replayed' as const) : ('live' as const) }
+      const report = clipped(ev.answer, CAP.report)
+      const run: Done = { state: 'done', endedAt: ev.at, durationMs: ev.durationMs, reason: ev.reason, report: report.text, reportChars: report.count }
+      return { ...a, agents: capAgents({ ...a.agents, [ev.agentId]: { ...was, run } }) }
+    }
+    case 'main.turn':
+      return { ...a, main: { ...a.main, working: ev.working, since: ev.at } }
+    case 'call.seen': {
+      if (ev.by === 'main') {
+        const seen = a.main.calls.some(call => call.toolUseId === ev.toolUseId)
+        const calls = seen ? a.main.calls : [...a.main.calls, { toolUseId: ev.toolUseId, at: ev.at, tool: ev.tool, text: ev.text }].slice(-CAP.calls)
+        const lastCall = a.main.lastCall === null || a.main.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : a.main.lastCall
+        return { ...a, main: { ...a.main, lastCall, calls, written: appendUnique(a.main.written, ev.written, CAP.written) } }
+      }
+      const card = a.agents[ev.by]
+      if (card === undefined) return a
+      const lastCall = card.lastCall === null || card.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : card.lastCall
+      return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall, written: appendUnique(card.written, ev.written, CAP.written) } } }
+    }
+    case 'commit.seen':
+    case 'pr.seen': {
+      const kind = ev.kind === 'commit.seen' ? 'commit' : 'pr'
+      if (a.changes.some(change => change.toolUseId === ev.toolUseId && change.kind === kind)) return a
+      const change: Change =
+        ev.kind === 'commit.seen'
+          ? { kind: 'commit', toolUseId: ev.toolUseId, by: ev.by, at: ev.at, sha: ev.sha, branch: ev.branch, subject: ev.subject }
+          : { kind: 'pr', toolUseId: ev.toolUseId, by: ev.by, at: ev.at, number: ev.number, url: ev.url, action: ev.action }
+      return { ...a, changes: [...a.changes, change].slice(-CAP.changes) }
+    }
+    case 'skill.seen': {
+      if (a.skills.some(use => use.toolUseId === ev.toolUseId)) return a
+      const { kind: _kind, ...use } = ev
+      return { ...a, skills: [...a.skills, use].slice(-CAP.skills) }
+    }
+    case 'seat.started': {
+      const was = a.seats[ev.toolUseId]
+      const { kind: _kind, at, origin, ...fields } = ev
+      const seat: Seat =
+        was === undefined
+          ? { ...fields, brief: null, backgroundTaskId: null, startedAt: at, run: origin === 'replayed' ? { state: 'done', endedAt: null, how: 'replayed' } : RUNNING, origin }
+          : { ...was, startedAt: was.startedAt ?? at, origin: origin === 'live' ? 'live' : was.origin }
+      return { ...a, seats: capSeats({ ...a.seats, [ev.toolUseId]: seat }) }
+    }
+    case 'seat.task': {
+      const was = a.seats[ev.toolUseId]
+      return was === undefined ? a : { ...a, seats: { ...a.seats, [ev.toolUseId]: { ...was, backgroundTaskId: ev.backgroundTaskId } } }
+    }
+    case 'seat.brief': {
+      const was = a.seats[ev.toolUseId]
+      return was === undefined ? a : { ...a, seats: { ...a.seats, [ev.toolUseId]: { ...was, brief: chars(ev.brief, CAP.brief) } } }
+    }
+    case 'seats.snapshot': {
+      const seats = { ...a.seats }
+      for (const seat of Object.values(a.seats)) {
+        if (seat.run.state !== 'running' || (seat.startedAt !== null && seat.startedAt > ev.at)) continue
+        const alive = ev.live.some(task => (seat.backgroundTaskId !== null ? task.id === seat.backgroundTaskId : task.command?.includes(seat.promptFile) === true))
+        if (!alive) seats[seat.toolUseId] = { ...seat, run: { state: 'done', endedAt: ev.at, how: 'snapshot' } }
+      }
+      return { ...a, seats }
+    }
+    case 'rebuilt': {
+      const { kind: _kind, ...rebuilt } = ev
+      return { ...a, rebuilt }
+    }
+  }
+}
+
+function expire(pending: Activity['pending'], at: Ms): Activity['pending'] {
+  const kept = Object.entries(pending).filter(([, one]) => one.at === null || at - one.at <= PENDING_TTL_MS)
+  return kept.length === Object.keys(pending).length ? pending : Object.fromEntries(kept)
+}
+
+/** Over CAP.agents, the oldest done cards go first; running cards are never dropped. */
+function capAgents(agents: Activity['agents']): Activity['agents'] {
+  const ids = Object.keys(agents) as AgentId[]
+  if (ids.length <= CAP.agents) return agents
+  const out = { ...agents }
+  for (const id of ids) {
+    if (Object.keys(out).length <= CAP.agents) break
+    if (out[id]?.run.state === 'done') delete out[id]
+  }
+  return out
+}
+
+function capSeats(seats: Activity['seats']): Activity['seats'] {
+  const ids = Object.keys(seats) as ToolUseId[]
+  if (ids.length <= CAP.seats) return seats
+  const out = { ...seats }
+  for (const id of ids) {
+    if (Object.keys(out).length <= CAP.seats) break
+    if (out[id]?.run.state === 'done') delete out[id]
+  }
+  return out
+}
+
+// ---- Names the board shows. ------------------------------------------------------------------------------------------
+
+/** Chip text per resolved subagent type. Proper nouns stay as pstack and Claude Code spell them. */
+export const TYPE_SHORT: Readonly<Record<string, string>> = {
+  'pstack:poteto-agent': 'poteto',
+  'pstack:comment-sicko': 'sicko',
+  'pstack:thermo-nuclear-review-subagent': 'tnr',
+  'pstack:thermo-nuclear-code-quality-review-subagent': 'tnq',
+  'general-purpose': 'general',
+  Explore: 'Explore',
+  Plan: 'Plan',
+  fork: 'fork',
+  'claude-code-guide': 'guide',
+}
+
+const FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'] as const
+
+/** The alias the owner reads: opus, sonnet, haiku, fable, or the id's last segment, at most 8 characters. */
+export function modelAlias(modelId: string): string {
+  if (modelId === '') return '?'
+  const family = FAMILIES.find(name => modelId.includes(name))
+  return family ?? chars(modelId.split('/').pop() ?? modelId, 8)
+}
+
+/** The chip: the Agent call's name when given, else TYPE_SHORT[type], else the type without 'pstack:' and a trailing
+ *  '-agent' or '-subagent', at most 8 characters. Always something the events really said. */
+export function chipOf(card: Pick<AgentCard, 'type' | 'name'>): string {
+  if (card.name !== null && card.name !== '') return chars(card.name, 8)
+  const short = TYPE_SHORT[card.type]
+  if (short !== undefined) return short
+  return chars(card.type.replace(/^pstack:/, '').replace(/-(sub)?agent$/, ''), 8)
+}
+
+// ---- Parsers: engine event objects in, domain events out. ----------------------------------------------------------------
+
+type AgentCall = Extract<ToolCallInput, { tool: 'Agent' }>
+type BashCall = Extract<ToolCallInput, { tool: 'Bash' }>
+
+const actor = (agentId: string | undefined): ActorId => (agentId === undefined ? 'main' : (agentId as AgentId))
+const toolUse = (id: string) => id as ToolUseId
+
+/** tool.call {tool:'Agent'}, before next(e). The only place effort and the requested model alias appear. */
+export function requested(e: AgentCall, at: Ms | null): ActivityEvent {
+  return { kind: 'agent.requested', toolUseId: toolUse(e.tool_use_id), at, parent: actor(e.agentId), effort: e.effort ?? null, requestedModel: e.model ?? null, description: e.description, prompt: e.prompt }
+}
+
+/** agent.spawn once next(e) answered. Nothing for a workflow agent, a teammate or a deny: none is a card. */
+export function started(e: AgentSpawnInput, r: AgentSpawnResult, at: Ms): readonly ActivityEvent[] {
+  if (e.workflow !== undefined || e.isTeammate === true || r.deny !== undefined || r.agentId === undefined) return []
+  return [
+    {
+      kind: 'agent.started',
+      toolUseId: e.tool_use_id === '' ? null : toolUse(e.tool_use_id),
+      agentId: r.agentId as AgentId,
+      at,
+      parent: actor(e.parentAgentId),
+      type: e.subagentType,
+      name: e.name ?? null,
+      model: r.model,
+      description: e.description,
+      prompt: e.prompt,
+      background: e.background,
+      resumed: e.resume !== undefined,
+      origin: 'live',
+    },
+  ]
+}
+
+/** turn.complete: main's end flips main.working; an agent's end closes its card with the report. */
+export function ended(e: TurnCompleteInput, at: Ms): readonly ActivityEvent[] {
+  return e.agentId === undefined
+    ? [{ kind: 'main.turn', at, working: false }]
+    : [{ kind: 'agent.ended', agentId: e.agentId as AgentId, at, durationMs: e.durationMs, reason: e.reason, answer: e.answer }]
+}
+
+/** turn.start on the main loop only. An agent's start is not heard by the hooks its spawn was nested in. */
+export function began(e: Pick<TurnStartInput, 'agentId'>, at: Ms): readonly ActivityEvent[] {
+  return e.agentId === undefined ? [{ kind: 'main.turn', at, working: true }] : []
+}
+
+/** The seat runner's argv as external-seats.md writes it. The regex is the whole contract with that plugin. */
+export const SEAT_ARGV = /seat_runner\.py\s+(write|readonly)\s+((opencode|pi|cursor):\S+)\s+(\S+)\s+(\S+)\s+(\S+)/
+
+function seatLaunch(command: string, toolUseId: ToolUseId, by: ActorId, at: Ms | null, origin: Origin): ActivityEvent | undefined {
+  const m = SEAT_ARGV.exec(command)
+  if (m === null) return undefined
+  const mode = m[1] as Seat['mode']
+  const entry = m[2] ?? ''
+  const runner = m[3] as Seat['runner']
+  return { kind: 'seat.started', toolUseId, at, parent: by, mode, entry, runner, model: entry.slice(runner.length + 1), effort: m[6] ?? '', promptFile: m[5] ?? '', origin }
+}
+
+function summaryOf(e: ToolCallInput): string {
+  switch (e.tool) {
+    case 'Bash':
+      return e.description ?? e.command
+    case 'Agent':
+      return e.description
+    case 'Skill':
+      return e.skill
+    case 'Write':
+    case 'Edit':
+      return e.file_path
+    case 'NotebookEdit':
+      return e.notebook_path
+    default:
+      return ''
+  }
+}
+
+function writtenPath(e: ToolCallInput): string | null {
+  switch (e.tool) {
+    case 'Write':
+    case 'Edit':
+      return e.file_path
+    case 'NotebookEdit':
+      return e.notebook_path
+    default:
+      return null
+  }
+}
+
+/** tool.call of any tool, before next(e): a call.seen for NOTABLE_TOOLS, a skill.seen for Skill, a seat.started for a
+ *  Bash command that runs seat_runner.py. */
+export function callSeen(e: ToolCallInput, at: Ms): readonly ActivityEvent[] {
+  const by = actor(e.agentId)
+  const id = toolUse(e.tool_use_id)
+  const out: ActivityEvent[] = []
+  if (NOTABLE_TOOLS.includes(e.tool)) {
+    const head = summaryOf(e).replace(/\s+/g, ' ').trim()
+    out.push({ kind: 'call.seen', toolUseId: id, at, by, tool: e.tool, text: chars(`${e.tool} ${head}`, CAP.call), written: writtenPath(e) })
+  }
+  if (e.tool === 'Skill') out.push({ kind: 'skill.seen', toolUseId: id, at, by, skill: e.skill, args: e.args ?? null })
+  if (e.tool === 'Bash') {
+    const seat = seatLaunch(e.command, id, by, at, 'live')
+    if (seat !== undefined) out.push(seat)
+  }
+  return out
+}
+
+type GitOperation = NonNullable<Extract<ToolCallResult<'Bash'>, { isError?: undefined; deny?: undefined }>['result']['gitOperation']>
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+
+/** The commit subject: stdout's `[branch sha] subject`, else the first -m "..." of the command, else null. */
+export function commitSubject(command: string, stdout: string): string | null {
+  return /^\[\S+ [0-9a-f]+\] (.+)$/m.exec(stdout)?.[1] ?? /-m\s+["']([^"'\n]+)["']/.exec(command)?.[1] ?? null
+}
+
+/** gitOperation and backgroundTaskId read off a Bash result object, from a live result or a transcript row. */
+function bashFacts(command: string, result: unknown, toolUseId: ToolUseId, by: ActorId, at: Ms | null): ActivityEvent[] {
+  if (!isRecord(result)) return []
+  const out: ActivityEvent[] = []
+  const git = isRecord(result.gitOperation) ? (result.gitOperation as GitOperation) : undefined
+  const stdout = typeof result.stdout === 'string' ? result.stdout : ''
+  if (git?.commit !== undefined) out.push({ kind: 'commit.seen', toolUseId, at, by, sha: git.commit.sha.slice(0, 7), branch: git.commit.branch ?? null, subject: commitSubject(command, stdout) })
+  if (git?.pr !== undefined) out.push({ kind: 'pr.seen', toolUseId, at, by, number: git.pr.number, url: git.pr.url ?? null, action: git.pr.action })
+  if (typeof result.backgroundTaskId === 'string' && SEAT_ARGV.test(command)) out.push({ kind: 'seat.task', toolUseId, backgroundTaskId: result.backgroundTaskId })
+  return out
+}
+
+/** tool.call {tool:'Bash'} once next(e) answered: commits and PRs from result.gitOperation (never from text), and the
+ *  seat's task id. An error or a deny yields nothing. */
+export function bashResult(e: Pick<BashCall, 'command' | 'tool_use_id' | 'agentId'>, r: ToolCallResult, at: Ms): readonly ActivityEvent[] {
+  if (r.deny !== undefined || r.isError === true) return []
+  return bashFacts(e.command, r.result, toolUse(e.tool_use_id), actor(e.agentId), at)
+}
+
+/** classic.Stop and classic.SubagentStop: the in-flight background_tasks snapshot. One function, so the day another
+ *  seat-completion route is proven, swapping it is this body alone. */
+export function seatsFromSnapshot(tasks: readonly { id: string; type: string; command?: string }[] | undefined, at: Ms): readonly ActivityEvent[] {
+  if (tasks === undefined) return []
+  return [{ kind: 'seats.snapshot', at, live: tasks.filter(task => task.type === 'shell').map(task => ({ id: task.id, command: task.command ?? null })) }]
+}
+
+// ---- Replay after --continue. -------------------------------------------------------------------------------------------
+
+export type NestedRows = Record<string, readonly SessionMessage[] | 'denied'>
+
+const str = (value: unknown) => (typeof value === 'string' ? value : '')
+
+/**
+ * The main transcript's rows, and each agent's rows when the session still answers for it, folded into the events
+ * the live hooks emit, all with at null and origin 'replayed'. What comes back: every Agent use (description, prompt,
+ * subagent_type, effort from the input; agentId, resolvedModel, agentType, report and duration from a completed
+ * result), commits and PRs from gitOperation, skills, and seat launches. What does not: any time, and a child's own
+ * results, which the session does not store.
+ */
+export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: Ms): readonly ActivityEvent[] {
+  const out: ActivityEvent[] = []
+  const walk = (list: readonly SessionMessage[], by: ActorId) => {
+    for (const row of list) {
+      for (const use of row.toolUses) {
+        const id = toolUse(use.tool_use_id)
+        const input = use.input
+        if (use.tool === 'Agent') {
+          if (use.agentId === undefined) continue
+          const result = isRecord(use.result) ? use.result : {}
+          const effort = str(input.effort)
+          out.push({ kind: 'agent.requested', toolUseId: id, at: null, parent: by, effort: (effort as Effort) || null, requestedModel: str(input.model) || null, description: str(input.description), prompt: str(input.prompt) })
+          out.push({
+            kind: 'agent.started',
+            toolUseId: id,
+            agentId: use.agentId as AgentId,
+            at: null,
+            parent: by,
+            type: str(result.agentType) || str(input.subagent_type) || '?',
+            name: str(input.name) || null,
+            model: str(result.resolvedModel) || str(input.model),
+            description: str(input.description),
+            prompt: str(input.prompt),
+            background: result.status === 'async_launched',
+            resumed: false,
+            origin: 'replayed',
+          })
+          const content = Array.isArray(result.content) ? result.content : []
+          const answer = content.map(block => (isRecord(block) ? str(block.text) : '')).join('\n')
+          const completed = result.status === 'completed'
+          out.push({ kind: 'agent.ended', agentId: use.agentId as AgentId, at: null, durationMs: typeof result.totalDurationMs === 'number' ? result.totalDurationMs : (use.durationMs ?? null), reason: completed ? 'answer' : 'unknown', answer: completed ? answer : '' })
+        } else if (use.tool === 'Bash') {
+          const command = str(input.command)
+          const seat = seatLaunch(command, id, by, null, 'replayed')
+          if (seat !== undefined) out.push(seat)
+          if (use.isError !== true) out.push(...bashFacts(command, use.result, id, by, null))
+        } else if (use.tool === 'Skill') {
+          out.push({ kind: 'skill.seen', toolUseId: id, at: null, by, skill: str(input.skill), args: str(input.args) || null })
+        }
+      }
+    }
+  }
+  walk(rows, 'main')
+  let denied = 0
+  for (const [agentId, list] of Object.entries(nested)) {
+    if (list === 'denied') denied += 1
+    else walk(list, agentId as AgentId)
+  }
+  const agents = out.filter(ev => ev.kind === 'agent.started').length
+  return [...out, { kind: 'rebuilt', at, rows: rows.length, agents, nestedDenied: denied }]
+}
+
+/** The agentIds of the Agent uses in these rows, oldest first, for the shell to fetch nested transcripts by. */
+export function agentIdsIn(rows: readonly SessionMessage[]): AgentId[] {
+  return rows.flatMap(row => row.toolUses.flatMap(use => (use.tool === 'Agent' && use.agentId !== undefined ? [use.agentId as AgentId] : [])))
+}
+
+// ---- Views the board reads. Derived, never stored. -------------------------------------------------------------------------
+
+export type Launch = { card: AgentCard; depth: number }
+
+/** Cards as a tree walked from main, in launch order: each with its depth. A card whose parent is not on the board
+ *  sits at the top level. */
+export function launches(activity: Activity): Launch[] {
+  const cards = Object.values(activity.agents)
+  const known = new Set(cards.map(card => card.id))
+  const out: Launch[] = []
+  const walk = (parent: ActorId, depth: number) => {
+    for (const card of cards) if (card.parent === parent) {
+      out.push({ card, depth })
+      walk(card.id, depth + 1)
+    }
+  }
+  walk('main', 0)
+  for (const card of cards) if (card.parent !== 'main' && !known.has(card.parent)) {
+    out.push({ card, depth: 0 })
+    walk(card.id, 1)
+  }
+  return out
+}
+
+export const PANEL_WINDOW_MS = 10_000
+
+/** Which card each seat hangs beside: the last agent its launcher started within PANEL_WINDOW_MS of it (a panel
+ *  launched in one message), else the launcher's own card ('main' or the agent). */
+export function seatsBeside(activity: Activity): Map<ActorId, Seat[]> {
+  const out = new Map<ActorId, Seat[]>()
+  const cards = Object.values(activity.agents)
+  for (const seat of Object.values(activity.seats)) {
+    const siblings = cards.filter(card => card.parent === seat.parent && card.startedAt !== null && seat.startedAt !== null && Math.abs(card.startedAt - seat.startedAt) <= PANEL_WINDOW_MS)
+    const host: ActorId = siblings.at(-1)?.id ?? seat.parent
+    out.set(host, [...(out.get(host) ?? []), seat])
+  }
+  return out
+}
+
+export const commitsOf = (activity: Activity): Commit[] => activity.changes.filter((change): change is Commit => change.kind === 'commit')
+export const prsOf = (activity: Activity): Pr[] => activity.changes.filter((change): change is Pr => change.kind === 'pr')
+export const commitsBy = (activity: Activity, by: ActorId): Commit[] => commitsOf(activity).filter(commit => commit.by === by)
+export const runningAgents = (activity: Activity): AgentCard[] => Object.values(activity.agents).filter(card => card.run.state === 'running')
+export const doneAgents = (activity: Activity): AgentCard[] => Object.values(activity.agents).filter(card => card.run.state === 'done')

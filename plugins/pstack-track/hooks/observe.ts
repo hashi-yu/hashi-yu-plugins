@@ -1,0 +1,108 @@
+// The engine side of activity: the one atom, the observers that turn engine events into activity events, and the
+// --continue rebuild. Every observer is a pass-through tap: it records beside next(e), never awaits it, and hands
+// the chain's own answer up, so no tool call or turn waits on the pane.
+
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
+
+import { EMPTY, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started } from './activity'
+import type { Activity, ActivityEvent, NestedRows } from './activity'
+
+// The engine's load-time scan lists each module's reads and writes, so the atom and every read() and update() on it
+// stay in this file; the render reads it through readActivity().
+const activityAtom = atom({ plugin: 'pstack-track', key: 'activity' } as const, EMPTY, { shape: 'activity-1' })
+
+// A function declaration, not an arrow: the scan follows $ across an import only into one of these.
+export function readActivity($: EngineInterface): Promise<Activity> {
+  return read($, activityAtom)
+}
+
+/** How many agents' transcripts a rebuild asks the session for, newest first. */
+const NESTED_LIMIT = 50
+
+/** Folds events into the atom. Never rejects: a collector must not fail the hook it runs in. */
+export function record($: EngineInterface, events: readonly ActivityEvent[]): Promise<void> {
+  if (events.length === 0) return Promise.resolve()
+  return update($, activityAtom, activity => events.reduce(reduce, activity)).then(
+    () => undefined,
+    () => undefined,
+  )
+}
+
+/** Registers every observer. Called once at load, so agents launched before /track opens still reach the board. */
+export function observe(on: On): void {
+  on('tool.call', ($, e, next) => {
+    const stamp = $.clock.now()
+    void stamp.then(at => record($, [...(e.tool === 'Agent' ? [requested(e, at)] : []), ...callSeen(e, at)])).catch(() => undefined)
+    const answer = next(e)
+    if (e.tool === 'Bash') {
+      const call = { command: e.command, tool_use_id: e.tool_use_id, agentId: e.agentId }
+      void Promise.all([answer, stamp])
+        .then(([r, at]) => record($, bashResult(call, r, at)))
+        .catch(() => undefined)
+    }
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  on('agent.spawn', ($, e, next) => {
+    const answer = next(e)
+    void Promise.all([answer, $.clock.now()])
+      .then(([r, at]) => record($, started(e, r, at)))
+      .catch(() => undefined)
+    return answer
+  }).catch(($, e, next) => next(e))
+
+  on('turn.start', ($, e, next) => {
+    void $.clock.now().then(at => record($, began(e, at))).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', ($, e, next) => {
+    void $.clock.now().then(at => record($, ended(e, at))).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('classic.Stop', ($, e, next) => {
+    void $.clock.now().then(at => record($, seatsFromSnapshot(e.background_tasks, at))).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('classic.SubagentStop', ($, e, next) => {
+    void $.clock.now().then(at => record($, seatsFromSnapshot(e.background_tasks, at))).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+}
+
+// Module state dies on hot reload while the atom lives on; the flag only stops two rebuilds running at once.
+let rebuilding: Promise<void> | undefined
+
+/** Nothing a replay would add: no cards, seats, changes or skills, and no replay that found rows. main is left out
+ *  because the first turn.start can land before this read. */
+export const needsRebuild = (activity: Activity): boolean =>
+  Object.keys(activity.agents).length === 0 &&
+  Object.keys(activity.seats).length === 0 &&
+  activity.changes.length === 0 &&
+  activity.skills.length === 0 &&
+  (activity.rebuilt === null || activity.rebuilt.rows === 0)
+
+/** Replays the transcript when the atom holds nothing: a new process after claude --continue. After a hot reload the
+ *  atom still holds the live cards, so nothing is replayed over them. */
+export function ensureRebuilt($: EngineInterface): void {
+  if (rebuilding !== undefined) return
+  rebuilding = read($, activityAtom)
+    .then(activity => (needsRebuild(activity) ? rebuild($) : undefined))
+    .catch(() => undefined)
+    .finally(() => {
+      rebuilding = undefined
+    })
+}
+
+async function rebuild($: EngineInterface): Promise<void> {
+  const rows = await $.session.messages()
+  const nested: NestedRows = {}
+  for (const id of agentIdsIn(rows).slice(-NESTED_LIMIT)) {
+    const got = await $.session.messages({ agentId: id }).catch(() => ({ deny: 'failed' }))
+    nested[id] = Array.isArray(got) ? got : 'denied'
+  }
+  await record($, replay(rows, nested, await $.clock.now()))
+}

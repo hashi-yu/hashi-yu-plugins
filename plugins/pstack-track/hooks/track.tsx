@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Pick, Spacing, StageMark, Turn, Worker } from '../types'
+import type { Pick, Spacing, StageMark, Worker } from '../types'
 import { cols, colsOf, clip, pad } from './cells'
+import { ensureRebuilt, observe, readActivity } from './observe'
 import { cursorOf, focusOf, isActive, parseTrack, tasksOf, waitingOf } from './record'
 import type { Round, StepState, Task, Track } from './record'
 import { WORKFLOWS } from './workflows'
@@ -40,7 +41,6 @@ const pick = atom({ plugin: 'pstack-track', key: 'pick' } as const, NO_PICK, { s
 const spacingAtom = atom({ plugin: 'pstack-track', key: 'spacing' } as const, 'blank' as Spacing, { shape: 'spacing-1' })
 const earlierAtom = atom({ plugin: 'pstack-track', key: 'earlier' } as const, false, { shape: 'earlier-1' })
 const workers = atom({ plugin: 'pstack-track', key: 'workers' } as const, [], { shape: 'workers-3' })
-const turn = atom({ plugin: 'pstack-track', key: 'turn' } as const, { working: false, since: 0 }, { shape: 'turn-2' })
 const now = atom({ plugin: 'pstack-track', key: 'now' } as const, 0)
 const auditDir = atom({ plugin: 'pstack-track', key: 'auditDir' } as const, '')
 
@@ -154,30 +154,18 @@ function ensureTimer($: EngineInterface) {
   if (timer === undefined) timer = $.clock.every(TICK_MS, () => void refresh($))
 }
 
-async function markTurn($: EngineInterface, working: boolean) {
-  const since = await $.clock.now()
-  await update($, turn, (): Turn => ({ working, since }))
-}
-
 export const register: Register = on => {
+  observe(on)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'track', description: 'pstack がいま何のタスクのどの段階にいるかを図で表示する' })
+    ensureRebuilt($)
     return next(e)
   })
 
-  // Not awaited: watching must never delay the turn it watches.
-  on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) void markTurn($, true).catch(() => undefined)
-    return next(e)
-  }).catch(($, e, next) => next(e))
-
-  on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) void markTurn($, false).catch(() => undefined)
-    return next(e)
-  }).catch(($, e, next) => next(e))
-
   on('command.run', { command: 'track' }, async $ => {
     ensureTimer($)
+    ensureRebuilt($)
     await refresh($)
     // No closeOnEscape: Escape hands the keys back and the pane stays up, so it can be watched while a turn runs.
     await $.ui.open({ id: PANE, title: 'pstack', focus: true, rows: 40, backgroundColor: 'transparent' })
@@ -189,7 +177,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const all = await read($, tracks)
     const live = await read($, workers)
-    const t = await read($, turn)
+    const t = (await readActivity($)).main
     const at = await read($, now)
     const looked = await read($, auditDir)
     const marks = await read($, stages)

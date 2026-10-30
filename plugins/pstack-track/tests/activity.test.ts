@@ -1,0 +1,163 @@
+import { expect, test } from 'claude-code/testing'
+import type { SessionMessage, ToolCallResult } from 'claude-code'
+
+import { CAP, EMPTY, bashResult, callSeen, chipOf, modelAlias, reduce, replay, seatsBeside, started } from '../hooks/activity'
+import type { Activity, ActivityEvent, AgentId, ToolUseId } from '../hooks/activity'
+
+const NOW = new Date(2026, 9, 30, 15, 0).getTime()
+const A1 = 'a1' as AgentId
+const TU1 = 'tu1' as ToolUseId
+const TU2 = 'tu2' as ToolUseId
+
+const fold = (events: readonly ActivityEvent[], from: Activity = EMPTY) => events.reduce(reduce, from)
+
+const request: ActivityEvent = { kind: 'agent.requested', toolUseId: TU1, at: NOW, parent: 'main', effort: 'xhigh', requestedModel: 'opus', description: '表を埋める', prompt: 'Read the skill' }
+const start: ActivityEvent = { kind: 'agent.started', toolUseId: TU1, agentId: A1, at: NOW + 1000, parent: 'main', type: 'pstack:poteto-agent', name: null, model: 'claude-opus-4-1', description: '表を埋める', prompt: 'Read the skill', background: true, resumed: false, origin: 'live' }
+const end: ActivityEvent = { kind: 'agent.ended', agentId: A1, at: NOW + 60_000, durationMs: 59_000, reason: 'answer', answer: '埋めた' }
+
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length <= 1) return [[...items]]
+  return items.flatMap((item, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map(rest => [item, ...rest]))
+}
+
+test('request, start and end give one card whatever order they arrive in, with no pending entry left', () => {
+  const expected = fold([request, start, end])
+  const card = expected.agents[A1]
+  expect(card?.run).toEqual({ state: 'done', endedAt: NOW + 60_000, durationMs: 59_000, reason: 'answer', report: '埋めた', reportChars: 3 })
+  expect([card?.effort, card?.startedAt, card?.type, card?.brief]).toEqual(['xhigh', NOW + 1000, 'pstack:poteto-agent', 'Read the skill'])
+  expect(expected.pending).toEqual({})
+  for (const order of permutations([request, start, end])) expect(fold(order)).toEqual(expected)
+})
+
+test('a start with no request makes a card whose effort is unknown, and the same event twice changes nothing', () => {
+  const once = fold([start])
+  expect(once.agents[A1]?.effort).toBeNull()
+  expect(once.agents[A1]?.run).toEqual({ state: 'running' })
+  expect(fold([start], once)).toEqual(once)
+  expect(fold([start, end, end])).toEqual(fold([start, end]))
+})
+
+test('a resumed start reopens a done card and its next end closes it, while a plain late start does not reopen', () => {
+  const resumed: ActivityEvent = { ...start, at: NOW + 120_000, resumed: true }
+  const again: ActivityEvent = { ...end, at: NOW + 180_000, answer: '直した' }
+  const reopened = fold([start, end, resumed])
+  expect(reopened.agents[A1]?.run).toEqual({ state: 'running' })
+  expect(reopened.agents[A1]?.startedAt).toBe(NOW + 120_000)
+  const closed = fold([again], reopened)
+  expect(closed.agents[A1]?.run).toMatchObject({ state: 'done', report: '直した' })
+  expect(fold([end, start]).agents[A1]?.run.state).toBe('done')
+})
+
+test('a replayed card fills what the transcript holds but never overwrites what a live event set', () => {
+  const replayedStart: ActivityEvent = { ...start, at: null, origin: 'replayed', model: 'claude-opus-4-1' }
+  const replayedEnd: ActivityEvent = { ...end, at: null, durationMs: null, reason: 'unknown', answer: '' }
+  const liveFirst = fold([start, replayedStart, replayedEnd])
+  expect(liveFirst.agents[A1]?.run).toEqual({ state: 'running' })
+  expect(liveFirst.agents[A1]?.startedAt).toBe(NOW + 1000)
+  expect(liveFirst.agents[A1]?.origin).toBe('live')
+  const replayFirst = fold([replayedStart, replayedEnd, start, end])
+  expect(replayFirst.agents[A1]?.run).toMatchObject({ state: 'done', endedAt: NOW + 60_000, report: '埋めた' })
+  const replayAlone = fold([replayedStart, replayedEnd])
+  expect(replayAlone.agents[A1]).toMatchObject({ origin: 'replayed', startedAt: null, run: { state: 'done', endedAt: null, reason: 'unknown' } })
+})
+
+test('a Stop snapshot closes the seat it no longer lists, keeps the one it lists, and ignores a seat started after it', () => {
+  const seat = (id: ToolUseId, at: number, file: string): ActivityEvent => ({ kind: 'seat.started', toolUseId: id, at, parent: 'main', mode: 'write', entry: 'pi:x/y', runner: 'pi', model: 'x/y', effort: 'high', promptFile: file, origin: 'live' })
+  const before = fold([
+    seat(TU1, NOW, '/w/p1.txt'),
+    { kind: 'seat.task', toolUseId: TU1, backgroundTaskId: 'bg-1' },
+    seat(TU2, NOW, '/w/p2.txt'),
+    { kind: 'seat.task', toolUseId: TU2, backgroundTaskId: 'bg-2' },
+    { kind: 'seats.snapshot', at: NOW + 30_000, live: [{ id: 'bg-2', command: 'python3 seat_runner.py write pi:x/y /w /w/p2.txt high' }] },
+  ])
+  expect(before.seats[TU1]?.run).toEqual({ state: 'done', endedAt: NOW + 30_000, how: 'snapshot' })
+  expect(before.seats[TU2]?.run).toEqual({ state: 'running' })
+  const late = fold([seat(TU1, NOW + 60_000, '/w/p1.txt'), { kind: 'seats.snapshot', at: NOW + 30_000, live: [] }])
+  expect(late.seats[TU1]?.run).toEqual({ state: 'running' })
+})
+
+test('commits, PRs and skills are kept once per tool call and capped at the newest', () => {
+  const commit = (i: number): ActivityEvent => ({ kind: 'commit.seen', toolUseId: `c${i}` as ToolUseId, at: NOW + i, by: 'main', sha: `sha${i}`, branch: 'main', subject: `件名 ${i}` })
+  const many = fold(Array.from({ length: CAP.changes * 2 }, (_, i) => commit(i)))
+  expect(many.changes).toHaveLength(CAP.changes)
+  expect(many.changes.at(-1)).toMatchObject({ sha: `sha${CAP.changes * 2 - 1}` })
+  expect(fold([commit(1), commit(1)]).changes).toHaveLength(1)
+  const skill: ActivityEvent = { kind: 'skill.seen', toolUseId: TU1, at: NOW, by: 'main', skill: 'pstack:unslop', args: null }
+  expect(fold([skill, skill]).skills).toHaveLength(1)
+})
+
+test('a main turn flips working, and a call by an agent the board does not know is dropped', () => {
+  const on = fold([{ kind: 'main.turn', at: NOW, working: true }])
+  expect(on.main).toMatchObject({ working: true, since: NOW })
+  const ghost: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'nobody' as AgentId, tool: 'Bash', text: 'Bash ls', written: null }
+  expect(fold([ghost], on)).toEqual(on)
+  const mine: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'main', tool: 'Write', text: 'Write a.ts', written: '/p/a.ts' }
+  expect(fold([mine, mine], on).main).toMatchObject({ lastCall: { at: NOW, text: 'Write a.ts' }, written: ['/p/a.ts'] })
+})
+
+test('agent.spawn answers for a workflow agent, a teammate or a deny make no card', () => {
+  const base = { tool_use_id: 'tu1', prompt: 'p', description: 'd', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' as const }, parentModel: 'claude-opus-4-1', background: false, fork: false }
+  const ok = { model: 'claude-opus-4-1', agentId: 'a1' }
+  expect(started(base, ok, NOW)).toHaveLength(1)
+  expect(started({ ...base, workflow: { runId: 'wf_1', agentIndex: 1 } }, ok, NOW)).toEqual([])
+  expect(started({ ...base, isTeammate: true }, ok, NOW)).toEqual([])
+  expect(started(base, { deny: 'no' }, NOW)).toEqual([])
+  expect(started({ ...base, resume: { agentId: 'a1' } }, ok, NOW)[0]).toMatchObject({ resumed: true })
+})
+
+test('a Bash result yields a commit from gitOperation with the subject read off stdout, and nothing from an error', () => {
+  const call = { command: 'git commit -m "表を足す"', tool_use_id: 'tu1', agentId: undefined }
+  const ok: ToolCallResult = { result: { stdout: '[main 1a2b3c4d] 表を足す\n 1 file changed', stderr: '', interrupted: false, gitOperation: { commit: { sha: '1a2b3c4d5e6f', kind: 'committed', branch: 'main' }, pr: { number: 12, action: 'created', url: 'https://x/pull/12' } } }, text: '' }
+  expect(bashResult(call, ok, NOW)).toEqual([
+    { kind: 'commit.seen', toolUseId: 'tu1', at: NOW, by: 'main', sha: '1a2b3c4', branch: 'main', subject: '表を足す' },
+    { kind: 'pr.seen', toolUseId: 'tu1', at: NOW, by: 'main', number: 12, url: 'https://x/pull/12', action: 'created' },
+  ])
+  expect(bashResult(call, { isError: true, result: undefined, text: 'fatal' }, NOW)).toEqual([])
+  expect(bashResult(call, { result: { stdout: '[main 1a2b3c4] 表を足す', stderr: '', interrupted: false }, text: '' }, NOW)).toEqual([])
+})
+
+test('a seat launch is read off the Bash command and its task id off the result', () => {
+  const command = 'python3 /p/seat_runner.py readonly opencode:prov/model /w /w/p1.txt medium'
+  const seen = callSeen({ tool: 'Bash', tool_use_id: 'tu1', command, agentId: 'a1' }, NOW)
+  expect(seen.find(ev => ev.kind === 'seat.started')).toMatchObject({ parent: 'a1', mode: 'readonly', runner: 'opencode', model: 'prov/model', promptFile: '/w/p1.txt', effort: 'medium' })
+  const task = bashResult({ command, tool_use_id: 'tu1', agentId: 'a1' }, { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-9' }, text: '' }, NOW)
+  expect(task).toEqual([{ kind: 'seat.task', toolUseId: 'tu1', backgroundTaskId: 'bg-9' }])
+})
+
+test('a seat hangs beside the agent its launcher started with it, else beside the launcher', () => {
+  const seat = (id: ToolUseId, at: number, parent: 'main' | AgentId): ActivityEvent => ({ kind: 'seat.started', toolUseId: id, at, parent, mode: 'write', entry: 'pi:x/y', runner: 'pi', model: 'x/y', effort: 'high', promptFile: `/w/${id}.txt`, origin: 'live' })
+  const activity = fold([start, seat(TU1, NOW + 2000, 'main'), seat(TU2, NOW + 600_000, 'main')])
+  const beside = seatsBeside(activity)
+  expect(beside.get(A1)?.map(one => one.toolUseId)).toEqual([TU1])
+  expect(beside.get('main')?.map(one => one.toolUseId)).toEqual([TU2])
+})
+
+test('a transcript replays into done cards with no times, with commits and skills, and counts what it could not read', () => {
+  const rows: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [
+        { tool_use_id: 'tu1', tool: 'Agent', input: { description: '表を埋める', prompt: 'p', subagent_type: 'pstack:poteto-agent', model: 'opus', effort: 'xhigh' }, agentId: 'a1', durationMs: 12_000, result: { status: 'completed', agentId: 'a1', agentType: 'pstack:poteto-agent', resolvedModel: 'claude-opus-4-1', content: [{ type: 'text', text: '埋めた' }], totalDurationMs: 12_000 } },
+        { tool_use_id: 'tu2', tool: 'Agent', input: { description: '裏で調べる', prompt: 'p', subagent_type: 'Explore' }, agentId: 'a2', result: { status: 'async_launched', agentId: 'a2', description: '裏で調べる', prompt: 'p', outputFile: '/o' } },
+        { tool_use_id: 'tu3', tool: 'Bash', input: { command: 'git commit -m "x"' }, result: { stdout: '[main abc1234] 表を足す', stderr: '', interrupted: false, gitOperation: { commit: { sha: 'abc1234', kind: 'committed' } } } },
+        { tool_use_id: 'tu4', tool: 'Skill', input: { skill: 'pstack:unslop' } },
+      ],
+    },
+  ]
+  const activity = fold(replay(rows, { a1: [], a2: 'denied' }, NOW))
+  expect(activity.agents['a1' as AgentId]).toMatchObject({ type: 'pstack:poteto-agent', model: 'claude-opus-4-1', effort: 'xhigh', startedAt: null, origin: 'replayed', run: { state: 'done', endedAt: null, durationMs: 12_000, reason: 'answer', report: '埋めた' } })
+  expect(activity.agents['a2' as AgentId]).toMatchObject({ type: 'Explore', background: true, run: { state: 'done', reason: 'unknown' } })
+  expect(activity.changes).toEqual([{ kind: 'commit', toolUseId: 'tu3', by: 'main', at: null, sha: 'abc1234', branch: null, subject: '表を足す' }])
+  expect(activity.skills).toMatchObject([{ skill: 'pstack:unslop', by: 'main' }])
+  expect(activity.rebuilt).toEqual({ at: NOW, rows: 1, agents: 2, nestedDenied: 1 })
+  expect(activity.pending).toEqual({})
+})
+
+test('the chip and the model alias say only what the events said', () => {
+  expect(chipOf({ type: 'pstack:poteto-agent', name: null })).toBe('poteto')
+  expect(chipOf({ type: 'pstack:poteto-agent', name: 'scout' })).toBe('scout')
+  expect(chipOf({ type: 'my-plugin:reviewer-agent', name: null })).toBe('my-plugi')
+  expect(chipOf({ type: '?', name: null })).toBe('?')
+  expect([modelAlias('claude-opus-4-1-20250805'), modelAlias('claude-fable-5-1'), modelAlias('vendor/some-model-x'), modelAlias('')]).toEqual(['opus', 'fable', 'some-mod', '?'])
+})
