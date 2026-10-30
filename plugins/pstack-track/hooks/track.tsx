@@ -1,7 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Pick, Round, Spacing, StageMark, Step, StepState, Task, Track, Turn, Worker } from '../types'
+import type { Pick, Spacing, StageMark, Turn, Worker } from '../types'
+import { cols, colsOf, clip, pad } from './cells'
+import { cursorOf, focusOf, isActive, parseTrack, tasksOf, waitingOf } from './record'
+import type { Round, StepState, Task, Track } from './record'
 import { WORKFLOWS } from './workflows'
 import type { StepInfo } from './workflows'
 
@@ -10,7 +13,6 @@ const AUDIT = '.audit'
 const TICK_MS = 3000
 const LABEL_COLS = 14
 const BAR = 20
-const DAY_MS = 24 * 60 * 60 * 1000
 
 const GLYPH: Record<StepState, string> = { done: '●', skipped: '⊘', current: '◉', todo: '○' }
 const COLOR: Record<StepState, string> = { done: 'success', skipped: 'inactive', current: 'warning', todo: 'subtle' }
@@ -45,23 +47,7 @@ const auditDir = atom({ plugin: 'pstack-track', key: 'auditDir' } as const, '')
 // A hot reload cancels the old module's timers, so the pane's entry points restart it when missing.
 let timer: { cancel: () => void } | undefined
 
-const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/
-const colsOf = (ch: string) => (WIDE.test(ch) ? 2 : 1)
-const cols = (text: string) => [...text].reduce((n, ch) => n + colsOf(ch), 0)
-const pad = (text: string, n: number) => text + ' '.repeat(Math.max(0, n - cols(text)))
 const NAME_COLS = Math.min(12, Math.max(...Object.values(WORKFLOWS).map(info => cols(info.name))))
-
-function clip(text: string, n: number): string {
-  if (cols(text) <= n) return text
-  let out = ''
-  let used = 0
-  for (const ch of text) {
-    if (used + colsOf(ch) > n - 1) break
-    out += ch
-    used += colsOf(ch)
-  }
-  return `${out}…`
-}
 
 const lineText = (line: Part[]) => line.map((part, j) => `${j > 0 ? part.before : ''}${part.text}`).join('')
 
@@ -123,105 +109,8 @@ function mmdd(ms: number): string {
 const stepInfo = (workflow: string, i: number): StepInfo =>
   WORKFLOWS[workflow]?.steps?.[i] ?? { short: String(i + 1), what: '' }
 const workflowName = (workflow: string) => WORKFLOWS[workflow]?.name ?? workflow
-const cursorOf = (track: Track) => track.steps.findIndex(step => step.state === 'current')
-const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
-const openOf = (tasks: Task[]) => tasks.filter(task => !task.done)
-const waitingOf = (tasks: Task[]) => tasks.filter(task => task.ask && !task.done)
-const isActive = (track: Track) =>
-  track.cancelled === null && (cursorOf(track) >= 0 || openOf(tasksOf(track)).length > 0)
 const stageOf = (track: Track) => `${cursorOf(track) + 1}/${track.steps.length} 段階目`
 const stageKey = (track: Track) => `${track.rounds.length}:${cursorOf(track)}`
-
-function focusOf(all: Track[]): Track | undefined {
-  return all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
-}
-
-function parseTrack(file: string, text: string, mtimeMs: number): Track | undefined {
-  const lines = text.split('\n')
-  const heading = lines.find(line => line.startsWith('# '))
-  if (heading === undefined) return undefined
-  const workflow = /\(([A-Za-z -]+) (?:playbook|skill)/.exec(heading)?.[1] ?? '?'
-  const title = heading.slice(2).replace(/\s*\([^()]*(?:playbook|skill)[^()]*\)\s*$/, '')
-  const bodyAt = lines.findIndex(line => line.startsWith('## '))
-  const header = bodyAt < 0 ? lines : lines.slice(0, bodyAt)
-  const field = (name: string) => header.find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim()
-  const startField = field('開始') ?? ''
-  const started = Date.parse(startField.replace(' ', 'T'))
-  const day = startField.split(' ')[0] ?? ''
-  const steps: { checked: boolean; skipped: boolean }[] = []
-  const rounds: Round[] = []
-  let inTasks = false
-  let lastTask: Task | undefined
-  let lastClock = started
-  const roundNow = () => {
-    if (rounds.length === 0) rounds.push({ n: 1, at: Number.isNaN(started) ? mtimeMs : started, request: '', purpose: '', tasks: [] })
-    return rounds[rounds.length - 1]!
-  }
-  for (const line of lines) {
-    if (line.startsWith('## ')) {
-      inTasks = true
-      continue
-    }
-    const opened = /^### 第 ?(\d+) ?回\s*(\d{1,2}:\d{2})?/.exec(line)
-    if (inTasks && opened !== null) {
-      const clock = opened[2] ? Date.parse(`${day}T${opened[2].padStart(5, '0')}`) : Number.NaN
-      // A round heading has only a time, read on the start's date, so one earlier than the time before it opened after midnight.
-      const at = clock < lastClock ? clock + DAY_MS : clock
-      if (!Number.isNaN(at)) lastClock = at
-      rounds.push({ n: Number(opened[1]), at: Number.isNaN(at) ? mtimeMs : at, request: '', purpose: '', tasks: [] })
-      lastTask = undefined
-      continue
-    }
-    const item = /^- \[( |x)\] (.*)$/.exec(line)
-    if (item !== null) {
-      const checked = item[1] === 'x'
-      const body = (item[2] ?? '').replace(/[`*]/g, '')
-      lastTask = undefined
-      if (!inTasks && /^\d+\. /.test(body)) steps.push({ checked, skipped: false })
-      if (inTasks) {
-        const ask = /^(operator|あなた)\s*:\s*(.*)$/i.exec(body)
-        lastTask = { text: ask !== null ? (ask[2] ?? '') : body, done: checked, ask: ask !== null, note: '' }
-        roundNow().tasks.push(lastTask)
-      }
-      continue
-    }
-    const roundField = /^(依頼|目的):\s*(.*)$/.exec(line)
-    if (inTasks && roundField !== null && rounds.length > 0) {
-      const round = rounds[rounds.length - 1]!
-      if (roundField[1] === '依頼') round.request = roundField[2] ?? ''
-      else round.purpose = roundField[2] ?? ''
-      continue
-    }
-    const note = /^ {2}(\S.*)$/.exec(line)?.[1]
-    if (note !== undefined && lastTask !== undefined) {
-      lastTask.note = lastTask.note === '' ? note : `${lastTask.note} / ${note}`
-      continue
-    }
-    const last = steps[steps.length - 1]
-    if (!inTasks && last !== undefined && /^ {2}skip:/.test(line)) last.skipped = true
-  }
-  const firstOpen = steps.findIndex(step => !step.checked)
-  const parsed: Step[] = steps.map((step, i) => ({
-    state: step.checked ? (step.skipped ? 'skipped' : 'done') : i === firstOpen ? 'current' : 'todo',
-  }))
-  if (rounds.length === 0) roundNow()
-  return {
-    file,
-    title,
-    request: field('依頼') ?? '',
-    purpose: field('目的') ?? '',
-    decisions: (field('決めたこと') ?? '')
-      .split('·')
-      .map(one => one.trim())
-      .filter(one => one !== ''),
-    startedAt: Number.isNaN(started) ? mtimeMs : started,
-    workflow,
-    steps: parsed,
-    rounds,
-    mtimeMs,
-    cancelled: field('中止') ?? null,
-  }
-}
 
 // The stage's start is only seen when the record changes under a running session; a first sighting gets the
 // file's mtime, which is a lower bound on the time spent, so it is flagged as inexact.

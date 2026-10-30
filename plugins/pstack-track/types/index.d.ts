@@ -1,20 +1,5 @@
-export type StepState = 'done' | 'skipped' | 'current' | 'todo'
-export type Step = { state: StepState }
-export type Task = { text: string; done: boolean; ask: boolean; note: string }
-export type Round = { n: number; at: number; request: string; purpose: string; tasks: Task[] }
-export type Track = {
-  file: string
-  title: string
-  request: string
-  purpose: string
-  decisions: string[]
-  startedAt: number
-  workflow: string
-  steps: Step[]
-  rounds: Round[]
-  mtimeMs: number
-  cancelled: string | null
-}
+import type { Track } from '../hooks/record'
+
 export type StageMark = { key: string; since: number; exact: boolean }
 export type Pick = { file: string; round: 'latest' | number; open: { round: number; task: number } | null }
 export type Spacing = 'blank' | 'dotted' | 'none'
