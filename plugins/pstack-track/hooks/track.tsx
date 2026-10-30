@@ -1,10 +1,10 @@
-// The shell: atoms, the .audit poll, /track, and a ui.render that calls the pure board and hands the frame to draw.
+// The shell: atoms, the .audit poll, /track, and a ui.render that calls the pure board and hands the view to draw.
 // Nothing here decides what the board shows. The observers that feed the activity atom live in observe.ts.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { NO_OPEN, board, press } from './board'
+import { NO_OPEN, board, paint, press } from './board'
 import { draw } from './draw'
 import { ensureRebuilt, observe, readActivity } from './observe'
 import { parseTrack, shownOf } from './record'
@@ -71,12 +71,12 @@ export const register: Register = on => {
     const now = await read($, nowAtom)
     const auditDir = await read($, auditDirAtom)
     const track = shownOf(all)
-    const frame = board({ track, others: all.filter(one => one !== track), activity, width: Math.max(MIN_COLS, e.props.bodyColumns), open, now, auditDir })
+    const view = board({ track, others: all.filter(one => one !== track), activity, width: Math.max(MIN_COLS, e.props.bodyColumns), open, now, auditDir })
     const onPress = (key: Key) =>
-      void update($, openAtom, was => press(was, key, frame.keys))
+      void update($, openAtom, was => press(was, key, view.keys))
         // A frame key that just opened appends its block at the bottom; 'end' follows the tree as it grows.
-        .then(next => (next.frame !== null && frame.keys.has(key) ? $.ui.scroll({ in: PANE, to: 'end' }) : undefined))
+        .then(next => (next.frame !== null && view.keys.has(key) ? $.ui.scroll({ in: PANE, to: 'end' }) : undefined))
         .catch(() => undefined)
-    return draw(frame, ui, onPress, () => void $.ui.close({ id: PANE }), e.surface)
+    return draw(paint(view), ui, onPress, () => void $.ui.close({ id: PANE }), e.surface)
   })
 }

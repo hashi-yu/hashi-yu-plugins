@@ -1,7 +1,9 @@
-// The K board as a pure function. board() turns (record, activity, width, open keys, now) into a Frame of lines, each
-// a list of runs with a style and a press key, the prototype's model (render.js: planBarK, taskListK, k, bottom,
-// press, register). Nothing here knows about Box, Text or Button; draw.tsx does. So a test calls board() for every
-// width from 40 to 120 without mounting anything.
+// The K board as pure functions. board() turns (record, activity, width, open keys, now) into a View: what the board
+// shows, part by part, each with its press key and site, its state and its texts, and no padding. paint() lays
+// that View out as the terminal's Frame of lines, each a list of runs with a style and a press key, by the
+// prototype's width rules (render.js: planBarK, taskListK, k, bottom, press, register). draw.tsx draws a View on
+// every surface. Nothing here knows about Box, Text or Button, so a test calls board() for every width from 40 to
+// 120 without mounting anything.
 
 import type { Activity, ActorId, AgentCard, Key, Ms, Open, Round, Seat, StepState, Task, Track } from '../types'
 import { CAP, chipOf, commitsBy, commitsOf, doneAgents, launches, modelAlias, prsOf, runningAgents, seatsBeside } from './activity'
@@ -65,12 +67,107 @@ export type BoardInput = {
   auditDir: string
 }
 
+// ---- The view. --------------------------------------------------------------------------------------------------------------
+
+export type Title = {
+  /** ⏸ あなたの番 when nobody works, ▶ otherwise. */
+  waiting: boolean
+  /** ✔ once the record is finished, ✕ once it was stopped, none while it runs or when there is no record. */
+  mark: 'done' | 'cancelled' | null
+  /** The record's title, or where the board looked when there is none. */
+  text: string
+  style: 'bold' | 'cancel' | 'dim'
+  /** 'task' when there is a record to open. */
+  key: 'task' | null
+}
+
+export type BarStep = { key: `step:${number}`; name: string; state: StepState }
+/** The playbook and its steps; null when the record has no steps. The playbook is '' when the record names none. */
+export type Bar = { playbook: string; steps: BarStep[] }
+
+export type TaskRow = {
+  key: `task:${number}:${number}`
+  state: TaskState
+  /** ⏸ in the loud style: the owner's task while nobody works. */
+  loud: boolean
+  /** An Operator: task, tagged あなた. */
+  ask: boolean
+  done: boolean
+  text: string
+}
+/** The latest round's tasks under a head that counts them; null when there is no record. */
+export type TaskList = {
+  round: number
+  /** Every round's number, for the ▪ marks; the current one is drawn solid. */
+  rounds: number[]
+  done: number
+  total: number
+  /** ✔すべて済み: every step of the record is ticked. */
+  allDone: boolean
+  /** 記録 N分前: minutes since the record was written. */
+  age: number
+  tasks: TaskRow[]
+}
+
+/** ━━ 実行 with the record's start and the minutes since; null when there is no record. */
+export type Divider = { started: string; elapsed: number }
+
+export type SeatChip = { key: `seats:${string}`; n: number; running: boolean }
+export type Card =
+  | { kind: 'main'; key: 'activity'; running: boolean; seats: SeatChip | null }
+  | {
+      kind: 'agent'
+      key: `agent:${string}`
+      running: boolean
+      /** └ under its launcher. */
+      nested: boolean
+      /** The Agent call's name, else the type short, else the model. */
+      chip: string
+      model: string
+      description: string
+      seats: SeatChip | null
+    }
+export type Count = { key: 'changes' | 'activity'; glyph: '◆' | '▲' | '●'; n: number }
+export type BoardRow = { kind: 'card'; card: Card } | { kind: 'counts'; counts: Count[] } | { kind: 'empty'; text: string }
+export type Column = {
+  label: '済み' | '動いている'
+  /** One ▮ per card, up to MAX_MARKS, then the number. */
+  count: number
+  /** 復元 beside the label while a replayed card is on the board. */
+  rebuilt: boolean
+  rows: BoardRow[]
+}
+export type Board = { done: Column; running: Column }
+
+export type Footer = { others: number; cancelled: number; decisions: number }
+
+/** The open block: its frame key, what it is called, and its lines laid out at the view's width with the inner keys
+ *  opened in place. A block is text to read, so it stays lines of runs. */
+export type Detail = { key: Key; label: string; lines: Line[] }
+
+export type View = {
+  /** The width the detail was laid out at, and the terminal paints at. */
+  width: number
+  /** The frame keys drawn this time. press() treats these in replace mode and every other key in place. */
+  keys: ReadonlySet<Key>
+  title: Title
+  bar: Bar | null
+  list: TaskList | null
+  divider: Divider | null
+  board: Board
+  legend: string
+  footer: Footer
+  detail: Detail | null
+}
+type Parts = Omit<View, 'width' | 'keys' | 'detail'>
+
 const R = (text: string, style: Style = 'text', key?: PressKey, site?: string): Run => ({ text, style, ...(key === undefined ? {} : { key }), ...(site === undefined ? {} : { site }) })
 const F = (text: string, style: Style = 'text', key?: PressKey, site?: string): Run => ({ ...R(text, style, key, site), flex: true })
 const L = (runs: Run[], key?: PressKey): Line => ({ runs, ...(key === undefined ? {} : { key }) })
 
-const CLOSE = '[閉じる]'
-const MAX_MARKS = 8
+export const CLOSE = '[閉じる]'
+export const LEGEND = '✓済み ◉いま ◷予定 ⏸あなた ▮数 ◆commit ▲PR ◇席'
+export const MAX_MARKS = 8
 
 /** Whose turn it is: nobody works, neither main nor an agent. Seats are left out, since their end is unproven. */
 export const isWaiting = (activity: Activity): boolean => !activity.main.working && runningAgents(activity).length === 0
@@ -81,12 +178,22 @@ const workflowName = (workflow: string) => WORKFLOWS[workflow]?.name ?? workflow
 const SEG: Record<StepState, [string, Style]> = { done: ['█', 'segDone'], skipped: ['▒', 'segSkip'], current: ['█', 'segNow'], todo: ['░', 'segTodo'] }
 const NAME: Record<StepState, Style> = { done: 'done', skipped: 'nameSkip', current: 'now', todo: 'todo' }
 const STEP_GLYPH: Record<StepState, [string, Style]> = { done: ['✓', 'done'], skipped: ['⊘', 'faint'], current: ['◉', 'now'], todo: ['○', 'todo'] }
-const TASK_MARK: Record<TaskState, [string, Style]> = { done: ['✓', 'done'], answered: ['✓', 'done'], now: ['◉', 'now'], plan: ['◷', 'todo'], ask: ['⏸', 'label'], cancelled: ['✕', 'cancel'] }
+/** The mark before a task and its style, by state. Both paintings read it. */
+export const TASK_MARK: Record<TaskState, [string, Style]> = { done: ['✓', 'done'], answered: ['✓', 'done'], now: ['◉', 'now'], plan: ['◷', 'todo'], ask: ['⏸', 'label'], cancelled: ['✕', 'cancel'] }
 
-export function board(input: BoardInput): Frame {
-  const lines: Line[] = [title(input), ...planBar(input), ...taskList(input), divider(input), ...columns(input), legend(), footer(input)]
-  const keys = keysIn(lines)
-  return { lines: bottom(lines, details(input), input.open, input.width), keys }
+export function board(input: BoardInput): View {
+  const { track, activity, others, width, now } = input
+  const parts: Parts = {
+    title: titleOf(input),
+    bar: track === undefined ? null : barOf(track),
+    list: track === undefined ? null : listOf(track, activity, now),
+    divider: track === undefined ? null : { started: hhmm(track.startedAt), elapsed: minutes(track.startedAt, now) },
+    board: boardOf(activity),
+    legend: LEGEND,
+    footer: { others: others.length, cancelled: others.filter(one => one.cancelled !== null).length, decisions: track?.decisions.length ?? 0 },
+  }
+  const keys = keysOf(parts)
+  return { width, keys, ...parts, detail: detailOf(input, parts, keys) }
 }
 
 /**
@@ -124,90 +231,215 @@ export const frameText = (frame: Frame): string[] => frame.lines.map(line => lin
 
 const isKey = (key: PressKey): key is Key => key !== 'close'
 
-function keysIn(lines: readonly Line[]): Set<Key> {
+/** The text of the footer's three press items, shared by both paintings and the detail label. */
+export const footerText = (footer: Footer) => ({
+  history: `▸ ほかのタスク ${footer.others}`,
+  cancelled: footer.cancelled > 0 ? ` (中止 ${footer.cancelled})` : '',
+  decisions: `▸ 決めたこと ${footer.decisions}`,
+  legend: '▸ 記号',
+})
+
+export const countText = (counts: readonly Count[]): string => counts.map(count => `${count.glyph}${count.n}`).join(' ')
+
+/** The task's text style: loud on the owner's turn, strong when it is the one in progress, dim once done. */
+export const taskTextStyle = (task: TaskRow): Style => (task.loud ? 'askText' : task.state === 'now' ? 'now' : task.done ? 'dim' : task.state === 'cancelled' ? 'cancel' : 'text')
+
+// ---- Building the view. ------------------------------------------------------------------------------------------------------
+
+function titleOf(input: BoardInput): Title {
+  const { track, activity, auditDir } = input
+  const waiting = isWaiting(activity)
+  if (track === undefined) return { waiting, mark: null, text: `◇ ${auditDir} に作業の記録 (*.todo.md) がありません`, style: 'dim', key: null }
+  const cancelled = track.cancelled !== null
+  return { waiting, mark: isActive(track) ? null : cancelled ? 'cancelled' : 'done', text: track.title, style: cancelled ? 'cancel' : 'bold', key: 'task' }
+}
+
+function barOf(track: Track): Bar | null {
+  if (track.steps.length === 0) return null
+  return { playbook: track.workflow === '?' ? '' : track.workflow, steps: track.steps.map((step, i) => ({ key: `step:${i + 1}` as const, name: stepInfo(track.workflow, i).short, state: step.state })) }
+}
+
+function listOf(track: Track, activity: Activity, now: Ms): TaskList {
+  const round = latestRound(track)
+  const states = taskStates(track)
+  const waiting = isWaiting(activity)
+  return {
+    round: round.n,
+    rounds: track.rounds.map(one => one.n),
+    done: round.tasks.filter(task => task.done).length,
+    total: round.tasks.length,
+    allDone: cursorOf(track) < 0 && track.steps.length > 0,
+    age: minutes(track.mtimeMs, now),
+    tasks: round.tasks.map((task, i) => {
+      const state = states[i] ?? 'plan'
+      return { key: `task:${round.n}:${i}` as const, state, loud: state === 'ask' && waiting, ask: task.ask, done: task.done, text: task.text }
+    }),
+  }
+}
+
+/** The two columns 済み | 動いている: main's card in the column its working flag says, one card per launch, 済み
+ *  ending with the ◆ ▲ ● counts. */
+function boardOf(activity: Activity): Board {
+  const beside = seatsBeside(activity)
+  const seatsOf = (host: ActorId): SeatChip | null => {
+    const seats = beside.get(host)
+    return seats === undefined ? null : { key: `seats:${host}`, n: seats.length, running: seats.some(seat => seat.run.state === 'running') }
+  }
+  const done: BoardRow[] = []
+  const running: BoardRow[] = []
+  const main: Card = { kind: 'main', key: 'activity', running: activity.main.working, seats: seatsOf('main') }
+  ;(main.running ? running : done).push({ kind: 'card', card: main })
+  for (const { card, depth } of launches(activity)) {
+    const run = card.run.state === 'running'
+    const one: Card = { kind: 'agent', key: `agent:${card.id}`, running: run, nested: depth > 0, chip: chipOf(card), model: modelAlias(card.model), description: card.description, seats: seatsOf(card.id) }
+    ;(run ? running : done).push({ kind: 'card', card: one })
+  }
+  const counts: Count[] = []
+  const commits = commitsOf(activity).length
+  const prs = prsOf(activity).length
+  if (commits > 0) counts.push({ key: 'changes', glyph: '◆', n: commits })
+  if (prs > 0) counts.push({ key: 'changes', glyph: '▲', n: prs })
+  if (activity.skills.length > 0) counts.push({ key: 'activity', glyph: '●', n: activity.skills.length })
+  if (counts.length > 0) done.push({ kind: 'counts', counts })
+  if (done.length === 0) done.push({ kind: 'empty', text: 'まだない' })
+  if (running.length === 0) running.push({ kind: 'empty', text: 'なし' })
+  const replayed = Object.values(activity.agents).some(card => card.origin === 'replayed')
+  return {
+    done: { label: '済み', count: doneAgents(activity).length, rebuilt: replayed, rows: done },
+    running: { label: '動いている', count: runningAgents(activity).length, rebuilt: false, rows: running },
+  }
+}
+
+/** Every press key on the closed frame. */
+function keysOf(parts: Parts): Set<Key> {
   const out = new Set<Key>()
-  for (const line of lines) for (const key of [line.key, ...line.runs.map(run => run.key)]) if (key !== undefined && isKey(key)) out.add(key)
+  if (parts.title.key !== null) out.add(parts.title.key)
+  if (parts.bar !== null) {
+    out.add('steps')
+    for (const step of parts.bar.steps) out.add(step.key)
+  }
+  if (parts.list !== null) {
+    out.add('rounds')
+    out.add('steps')
+    for (const task of parts.list.tasks) out.add(task.key)
+  }
+  for (const column of [parts.board.done, parts.board.running]) {
+    if (column.rebuilt) out.add('rebuilt')
+    for (const row of column.rows) {
+      if (row.kind === 'card') {
+        out.add(row.card.key)
+        if (row.card.seats !== null) out.add(row.card.seats.key)
+      }
+      if (row.kind === 'counts') for (const count of row.counts) out.add(count.key)
+    }
+  }
+  for (const key of ['legend', 'history', 'decisions'] as const) out.add(key)
   return out
 }
 
-// ---- The frame, top to bottom. --------------------------------------------------------------------------------------------
+function detailOf(input: BoardInput, parts: Parts, keys: ReadonlySet<Key>): Detail | null {
+  const { open, width } = input
+  if (open.frame === null || !keys.has(open.frame)) return null
+  const reg = details(input)
+  const block = reg[open.frame]
+  if (block === undefined) return null
+  return { key: open.frame, label: labelFor(parts, open.frame), lines: layout(block(width), reg, new Set(open.inner), width) }
+}
 
-function title(input: BoardInput): Line {
-  const { track, activity, auditDir } = input
-  const status = isWaiting(activity) ? [R(' ⏸ あなたの番 ', 'loud', track && 'task', 'title'), R(' ', 'text', track && 'task', 'title')] : [R('▶ ', 'run', track && 'task', 'title')]
-  if (track === undefined) return L([...status, F(`◇ ${auditDir} に作業の記録 (*.todo.md) がありません`, 'dim')])
-  const mark = isActive(track) ? [] : track.cancelled !== null ? [R('✕ ', 'cancel', 'task', 'title')] : [R('✔ ', 'done', 'task', 'title')]
-  return L([...status, ...mark, F(track.title, track.cancelled !== null ? 'cancel' : 'bold', 'task', 'title')], 'task')
+/** What the open block is called: the text of the item that carries the key. */
+function labelFor(parts: Parts, key: Key): string {
+  const { title, bar, list, board, footer } = parts
+  if (key === title.key) return title.text
+  if (key === 'steps') return bar === null || bar.playbook === '' ? '段' : `${bar.playbook} の段`
+  if (key === 'rounds') return `第 ${list?.round ?? 0} 回のやること`
+  if (key === 'rebuilt') return '復元'
+  if (key === 'legend') return '記号'
+  if (key === 'history') return footerText(footer).history
+  if (key === 'decisions') return footerText(footer).decisions
+  for (const [i, step] of bar?.steps.entries() ?? []) if (step.key === key) return `${i + 1} ${step.name}`
+  const task = list?.tasks.find(one => one.key === key)
+  if (task !== undefined) return task.text
+  for (const row of [...board.done.rows, ...board.running.rows]) {
+    if (row.kind === 'counts' && row.counts.some(count => count.key === key)) return countText(row.counts.filter(count => count.key === key))
+    if (row.kind !== 'card') continue
+    if (row.card.seats?.key === key) return `◇${row.card.seats.n}`
+    if (row.card.key === key) return row.card.kind === 'main' ? 'main' : `${row.card.chip} ${row.card.model} ${row.card.description}`
+  }
+  return key
+}
+
+// ---- Painting the terminal lines, top to bottom. ----------------------------------------------------------------------------
+
+/** The view as the terminal's lines: the prototype's width rules, every line at most view.width cells. */
+export function paint(view: View): Frame {
+  const W = view.width
+  const lines: Line[] = [paintTitle(view.title), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), paintFooter(view.footer, W)]
+  return { lines: paintDetail(lines, view.detail, W), keys: view.keys }
+}
+
+function paintTitle(title: Title): Line {
+  const key = title.key ?? undefined
+  const status = title.waiting ? [R(' ⏸ あなたの番 ', 'loud', key, 'title'), R(' ', 'text', key, 'title')] : [R('▶ ', 'run', key, 'title')]
+  if (title.key === null) return L([...status, F(title.text, title.style)])
+  const mark = title.mark === null ? [] : title.mark === 'cancelled' ? [R('✕ ', 'cancel', 'task', 'title')] : [R('✔ ', 'done', 'task', 'title')]
+  return L([...status, ...mark, F(title.text, title.style, 'task', 'title')], 'task')
 }
 
 /** The step bar and every step's name under its segment. A segment is as wide as its name, grows with the pane up
  *  to 12 cells, and the playbook prefix gives way first when the names do not fit. */
-function planBar(input: BoardInput): Line[] {
-  const { track, width: W } = input
-  if (track === undefined || track.steps.length === 0) return []
-  const n = track.steps.length
-  const names = track.steps.map((_, i) => stepInfo(track.workflow, i).short)
+function paintBar(bar: Bar | null, W: number): Line[] {
+  if (bar === null) return []
+  const n = bar.steps.length
+  const names = bar.steps.map(step => step.name)
   const need = names.map(name => Math.max(4, cols(name)))
   const used = need.reduce((a, b) => a + b, 0) + n - 1
-  const playbook = track.workflow === '?' ? '' : track.workflow
-  let prefix = clip(playbook, 11)
-  if (cols(prefix) + 2 + used > W) prefix = W - used - 2 >= 4 ? clip(playbook, W - used - 2) : ''
+  let prefix = clip(bar.playbook, 11)
+  if (cols(prefix) + 2 + used > W) prefix = W - used - 2 >= 4 ? clip(bar.playbook, W - used - 2) : ''
   const lead = prefix === '' ? 0 : cols(prefix) + 2
   const grow = Math.floor((W - lead - used) / n)
   const widths = lead + used > W ? need.map(() => Math.max(2, Math.floor((W - lead - (n - 1)) / n))) : need.map(w => Math.min(12, w + grow))
-  const bar: Run[] = prefix === '' ? [] : [R(prefix, 'label', 'task', 'bar'), R('  ')]
+  const segs: Run[] = prefix === '' ? [] : [R(prefix, 'label', 'task', 'bar'), R('  ')]
   const under: Run[] = lead === 0 ? [] : [R(' '.repeat(lead))]
-  track.steps.forEach((step, i) => {
+  bar.steps.forEach((step, i) => {
     const w = widths[i] ?? 4
     if (i > 0) {
-      bar.push(R(' '))
+      segs.push(R(' '))
       under.push(R(' '))
     }
     const [ch, style] = SEG[step.state]
     const half = Math.floor((w - 1) / 2)
     const seg = step.state === 'skipped' ? ch.repeat(half) + '⊘' + ch.repeat(w - 1 - half) : ch.repeat(w)
-    bar.push(R(seg, style, `step:${i + 1}`, 'bar'))
-    const name = cut(names[i] ?? '', w)
+    segs.push(R(seg, style, step.key, 'bar'))
+    const name = cut(step.name, w)
     const left = Math.floor((w - cols(name)) / 2)
-    under.push(R(' '.repeat(left)), R(name, NAME[step.state], `step:${i + 1}`, 'name'), R(' '.repeat(w - cols(name) - left)))
+    under.push(R(' '.repeat(left)), R(name, NAME[step.state], step.key, 'name'), R(' '.repeat(w - cols(name) - left)))
   })
-  return [L(bar, 'steps'), L(under, 'steps')]
+  return [L(segs, 'steps'), L(under, 'steps')]
 }
 
 /** The latest round's tasks, one row each with its state mark; the head carries the round marks, the count, and at
  *  its right end ✔すべて済み and the record's age. */
-function taskList(input: BoardInput): Line[] {
-  const { track, activity, width: W, now } = input
-  if (track === undefined) return []
-  const round = latestRound(track)
-  const states = taskStates(track)
-  const waiting = isWaiting(activity)
-  const done = round.tasks.filter(task => task.done).length
+function paintList(list: TaskList | null, W: number): Line[] {
+  if (list === null) return []
   const head = [
     R('回 ', 'dim', 'rounds', 'head'),
-    ...track.rounds.map(one => R('▪', one.n === round.n ? 'text' : 'faint', 'rounds', 'head')),
-    R(`  第 ${round.n} 回のやること `, 'dim', 'rounds', 'head'),
-    R(`${done}/${round.tasks.length}`, 'dim'),
+    ...list.rounds.map(n => R('▪', n === list.round ? 'text' : 'faint', 'rounds', 'head')),
+    R(`  第 ${list.round} 回のやること `, 'dim', 'rounds', 'head'),
+    R(`${list.done}/${list.total}`, 'dim'),
   ]
-  const allDone = cursorOf(track) < 0 && track.steps.length > 0
-  const tail = [...(allDone ? [R('✔すべて済み', 'done', 'steps', 'tail'), R('  ', 'text', 'steps', 'tail')] : []), R(`記録 ${minutes(track.mtimeMs, now)}分前`, 'faint', 'steps', 'tail')]
+  const tail = [...(list.allDone ? [R('✔すべて済み', 'done', 'steps', 'tail'), R('  ', 'text', 'steps', 'tail')] : []), R(`記録 ${list.age}分前`, 'faint', 'steps', 'tail')]
   const lines = [L([...head, R(' '.repeat(Math.max(1, W - runsCols(head) - runsCols(tail)))), ...tail])]
-  round.tasks.forEach((task, i) => {
-    const state = states[i] ?? 'plan'
-    const key = `task:${round.n}:${i}` as const
-    const loud = state === 'ask' && waiting
-    const [mark, style] = TASK_MARK[state]
-    const text: Style = loud ? 'askText' : state === 'now' ? 'now' : task.done ? 'dim' : state === 'cancelled' ? 'cancel' : 'text'
-    lines.push(L([R(' ', 'text', key), R(`${mark} `, loud ? 'loud' : style, key), ...(task.ask ? [R('あなた ', 'label', key)] : []), F(task.text, text, key)], key))
-  })
-  if (round.tasks.length === 0) lines.push(L([R(' まだない', 'faint')]))
+  for (const task of list.tasks) {
+    const [mark, style] = TASK_MARK[task.state]
+    lines.push(L([R(' ', 'text', task.key), R(`${mark} `, task.loud ? 'loud' : style, task.key), ...(task.ask ? [R('あなた ', 'label', task.key)] : []), F(task.text, taskTextStyle(task), task.key)], task.key))
+  }
+  if (list.tasks.length === 0) lines.push(L([R(' まだない', 'faint')]))
   return lines
 }
 
-function divider(input: BoardInput): Line {
-  const { track, width: W, now } = input
+function paintDivider(divider: Divider | null, W: number): Line {
   const left = '━━ 実行 '
-  const right = track === undefined ? ' ━━' : ` ${hhmm(track.startedAt)} +${minutes(track.startedAt, now)}分 ━━`
+  const right = divider === null ? ' ━━' : ` ${divider.started} +${divider.elapsed}分 ━━`
   return L([R(left, 'faint'), R('━'.repeat(Math.max(0, W - cols(left) - cols(right))), 'faint'), R(right, 'faint')])
 }
 
@@ -219,89 +451,85 @@ const padRuns = (runs: Run[], n: number): Run[] => {
   return rest > 0 ? [...fitted, R(' '.repeat(rest))] : fitted
 }
 
-/** The two columns 済み | 動いている: main's chip in the column its working flag says, one card per launch, 済み
- *  ending with the ◆ ▲ ● counts. */
-function columns(input: BoardInput): Line[] {
-  const { activity, width: W } = input
+function paintBoard(board: Board, W: number): Line[] {
   const left = Math.floor((W - 2) / 2)
   const CW: [number, number] = [left, W - 2 - left]
   const sep = R(' │', 'bar')
-  const done = doneAgents(activity)
-  const running = runningAgents(activity)
-  const replayed = Object.values(activity.agents).some(card => card.origin === 'replayed')
-  const head = (label: string, n: number, extra: Run[] = []): Run[] => [R(label, 'label'), R(' '), R('▮'.repeat(Math.min(n, MAX_MARKS))), ...(n > MAX_MARKS ? [R(`${n}`, 'dim')] : []), ...extra]
-  const lines = [L([...padRuns(head('済み', done.length, replayed ? [R(' 復元', 'label', 'rebuilt', 'head')] : []), CW[0]), sep, ...padRuns(head('動いている', running.length), CW[1])])]
-  const doneCol: Run[][] = []
-  const runCol: Run[][] = []
-  const beside = seatsBeside(activity)
-  const mainRow = [R(' main ', activity.main.working ? 'chipMain' : 'chipMainDim', 'activity', 'board')]
-  const mainSeats = beside.get('main')
-  if (mainSeats !== undefined) mainRow.push(R(' '), seatChip(mainSeats, 'main'))
-  ;(activity.main.working ? runCol : doneCol).push(mainRow)
-  for (const { card, depth } of launches(activity)) {
-    const run = card.run.state === 'running'
-    const key = `agent:${card.id}` as const
-    const row: Run[] = [
-      ...(depth > 0 ? [R('└', 'faint', key, 'board')] : []),
-      R(` ${chipOf(card)} `, run ? 'chipAgent' : 'chipAgentDim', key, 'board'),
-      R(' ', 'text', key, 'board'),
-      R(modelAlias(card.model), run ? 'dim' : 'faint', key, 'board'),
-    ]
-    const seats = beside.get(card.id)
-    if (seats !== undefined) row.push(R(' '), seatChip(seats, card.id))
-    row.push(R(' ', 'text', key, 'desc'), F(card.description, run ? 'text' : 'dim', key, 'desc'))
-    ;(run ? runCol : doneCol).push(row)
-  }
-  const badges: Run[] = []
-  const commits = commitsOf(activity).length
-  const prs = prsOf(activity).length
-  if (commits > 0) badges.push(R(`◆${commits} `, 'text', 'changes', 'count'))
-  if (prs > 0) badges.push(R(`▲${prs} `, 'text', 'changes', 'count'))
-  if (activity.skills.length > 0) badges.push(R(`●${activity.skills.length} `, 'label', 'activity', 'count'))
-  if (badges.length > 0) doneCol.push([R(' '), ...badges])
-  if (doneCol.length === 0) doneCol.push([R(' まだない', 'faint')])
-  if (runCol.length === 0) runCol.push([R(' なし', 'faint')])
-  for (let i = 0; i < Math.max(doneCol.length, runCol.length); i++) lines.push(L([...padRuns(doneCol[i] ?? [], CW[0]), sep, ...padRuns(runCol[i] ?? [], CW[1])]))
+  const head = (column: Column): Run[] => [
+    R(column.label, 'label'),
+    R(' '),
+    R('▮'.repeat(Math.min(column.count, MAX_MARKS))),
+    ...(column.count > MAX_MARKS ? [R(`${column.count}`, 'dim')] : []),
+    ...(column.rebuilt ? [R(' 復元', 'label', 'rebuilt', 'head')] : []),
+  ]
+  const lines = [L([...padRuns(head(board.done), CW[0]), sep, ...padRuns(head(board.running), CW[1])])]
+  const rows = Math.max(board.done.rows.length, board.running.rows.length)
+  for (let i = 0; i < rows; i++) lines.push(L([...padRuns(rowRuns(board.done.rows[i]), CW[0]), sep, ...padRuns(rowRuns(board.running.rows[i]), CW[1])]))
   return lines
 }
 
-const seatChip = (seats: Seat[], host: ActorId): Run => R(`◇${seats.length}`, seats.some(seat => seat.run.state === 'running') ? 'chipSeat' : 'chipSeatDim', `seats:${host}`, 'board')
+const seatRun = (seats: SeatChip): Run => R(`◇${seats.n}`, seats.running ? 'chipSeat' : 'chipSeatDim', seats.key, 'board')
 
-const legend = (): Line => L([R('✓済み ◉いま ◷予定 ⏸あなた ▮数 ◆commit ▲PR ◇席', 'faint', 'legend', 'legend')])
+function rowRuns(row: BoardRow | undefined): Run[] {
+  if (row === undefined) return []
+  if (row.kind === 'empty') return [R(` ${row.text}`, 'faint')]
+  if (row.kind === 'counts') return [R(' '), ...row.counts.map(count => R(`${count.glyph}${count.n} `, count.glyph === '●' ? 'label' : 'text', count.key, 'count'))]
+  const { card } = row
+  const seats = card.seats === null ? [] : [R(' '), seatRun(card.seats)]
+  if (card.kind === 'main') return [R(' main ', card.running ? 'chipMain' : 'chipMainDim', card.key, 'board'), ...seats]
+  return [
+    ...(card.nested ? [R('└', 'faint', card.key, 'board')] : []),
+    R(` ${card.chip} `, card.running ? 'chipAgent' : 'chipAgentDim', card.key, 'board'),
+    R(' ', 'text', card.key, 'board'),
+    R(card.model, card.running ? 'dim' : 'faint', card.key, 'board'),
+    ...seats,
+    R(' ', 'text', card.key, 'desc'),
+    F(card.description, card.running ? 'text' : 'dim', card.key, 'desc'),
+  ]
+}
 
-function footer(input: BoardInput): Line {
-  const { track, others, width: W } = input
-  const cancelled = others.filter(one => one.cancelled !== null).length
+function paintFooter(footer: Footer, W: number): Line {
+  const text = footerText(footer)
   const runs = [
-    R(`▸ ほかのタスク ${others.length}`, 'press', 'history', 'foot'),
-    ...(cancelled > 0 ? [R(` (中止 ${cancelled})`, 'dim', 'history', 'foot')] : []),
+    R(text.history, 'press', 'history', 'foot'),
+    ...(text.cancelled === '' ? [] : [R(text.cancelled, 'dim', 'history', 'foot')]),
     R('  '),
-    R(`▸ 決めたこと ${track?.decisions.length ?? 0}`, 'press', 'decisions', 'foot'),
+    R(text.decisions, 'press', 'decisions', 'foot'),
     R('  '),
-    R('▸ 記号', 'press', 'legend', 'foot'),
+    R(text.legend, 'press', 'legend', 'foot'),
   ]
   return L([...runs, R(' '.repeat(Math.max(1, W - runsCols(runs) - cols(CLOSE)))), R(CLOSE, 'press', 'close', 'foot')])
+}
+
+/** The frame fitted to the width, its runs that carry the open key marked sel, then ━━ 詳細 and the open block. The
+ *  terminal's ▾ caption is the text of the frame runs that carry the key, as it was before the view existed. */
+function paintDetail(lines: Line[], detail: Detail | null, W: number): Line[] {
+  const shown = detail === null ? null : detail.key
+  const out = lines.map(line => ({ ...line, runs: fit(line.runs, W) })).map(line =>
+    shown === null ? line : { ...line, runs: line.runs.map(run => (run.key === shown ? { ...run, sel: true as const } : run)), ...(line.key === shown ? { open: true as const } : {}) },
+  )
+  if (detail === null) return out
+  const label = clip(captionOf(lines, detail.key), W - 3 - cols(CLOSE))
+  out.push(L([R('━━ 詳細 ', 'faint'), R('━'.repeat(Math.max(0, W - 8)), 'faint')]))
+  out.push({ runs: fit([R('▾ ', 'press', detail.key, 'detail'), R(label, 'bold', detail.key, 'detail'), R(' '.repeat(Math.max(1, W - 2 - cols(label) - cols(CLOSE)))), R(CLOSE, 'press', detail.key, 'close')], W), key: detail.key, open: true })
+  out.push(...detail.lines)
+  return out
+}
+
+/** The text of the frame runs that carry the key, else the line's. */
+function captionOf(lines: readonly Line[], key: Key): string {
+  for (const line of lines) {
+    const own = line.runs.filter(run => run.key === key)
+    const text = (own.length > 0 ? own : line.key === key ? line.runs : []).map(run => run.text).join('').replace(/\s+/g, ' ').trim()
+    if (text !== '') return text
+  }
+  return key
 }
 
 // ---- The detail area. --------------------------------------------------------------------------------------------------------
 
 type Block = (width: number) => Line[]
 type Registry = Partial<Record<Key, Block>>
-
-/** The frame with the open block appended under ━━ 詳細, its runs on the frame marked sel. */
-function bottom(lines: Line[], reg: Registry, open: Open, W: number): Line[] {
-  const frameKeys = keysIn(lines)
-  const shown = open.frame !== null && frameKeys.has(open.frame) && reg[open.frame] !== undefined ? open.frame : null
-  const out = layout(lines, reg, new Set(), W).map(line =>
-    shown === null ? line : { ...line, runs: line.runs.map(run => (run.key === shown ? { ...run, sel: true as const } : run)), ...(line.key === shown ? { open: true as const } : {}) },
-  )
-  if (shown === null) return out
-  const label = clip(labelOf(lines, shown), W - 3 - cols(CLOSE))
-  out.push(L([R('━━ 詳細 ', 'faint'), R('━'.repeat(Math.max(0, W - 8)), 'faint')]))
-  out.push({ runs: fit([R('▾ ', 'press', shown, 'detail'), R(label, 'bold', shown, 'detail'), R(' '.repeat(Math.max(1, W - 2 - cols(label) - cols(CLOSE)))), R(CLOSE, 'press', shown, 'close')], W), key: shown, open: true })
-  out.push(...layout(reg[shown]!(W), reg, new Set(open.inner), W))
-  return out
-}
 
 /** A block's lines fitted to width, with the inner keys opened in place under their line. Consecutive lines that
  *  share a key (a header group) open their blocks below the group's last line. */
@@ -322,16 +550,6 @@ function layout(lines: Line[], reg: Registry, open: ReadonlySet<Key>, width: num
     pending = []
   }
   return out
-}
-
-/** The label of the ▾ header: the text of the frame runs that carry the key, else the line's. */
-function labelOf(lines: readonly Line[], key: Key): string {
-  for (const line of lines) {
-    const own = line.runs.filter(run => run.key === key)
-    const text = (own.length > 0 ? own : line.key === key ? line.runs : []).map(run => run.text).join('').replace(/\s+/g, ' ').trim()
-    if (text !== '') return text
-  }
-  return key
 }
 
 const foldLines = (text: string, w: number, style: Style, lead = ''): Line[] =>
