@@ -46,8 +46,9 @@ export type Line = {
 }
 
 export type Frame = {
-  /** Top to bottom: title, bar, names, list head, tasks, ━━ 実行, board head, board rows, legend, footer, then
-   *  ━━ 詳細 and the open block when one is open. Invariant: cols(text of every line) <= width. */
+  /** Top to bottom: title, bar, names, list head, tasks, ━━ 実行, board head, board rows, legend, the footer (more
+   *  than one line when one does not hold it), then ━━ 詳細 and the open block when one is open. Invariant:
+   *  cols(text of every line) <= width. */
   lines: Line[]
   /** The frame keys drawn this time. press() treats these in replace mode and every other key in place. */
   keys: ReadonlySet<Key>
@@ -373,7 +374,7 @@ function labelFor(parts: Parts, key: Key): string {
 /** The view as the terminal's lines: the prototype's width rules, every line at most view.width cells. */
 export function paint(view: View): Frame {
   const W = view.width
-  const lines: Line[] = [paintTitle(view.title), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), paintFooter(view.footer, W)]
+  const lines: Line[] = [paintTitle(view.title), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), ...paintFooter(view.footer, W)]
   return { lines: paintDetail(lines, view.detail, W), keys: view.keys }
 }
 
@@ -488,17 +489,25 @@ function rowRuns(row: BoardRow | undefined): Run[] {
   ]
 }
 
-function paintFooter(footer: Footer, W: number): Line {
+/** The three items, then [閉じる] at the right end of the first line. An item that does not fit before [閉じる] goes
+ *  whole to the next line, so a narrow pane keeps the one control that closes it. */
+function paintFooter(footer: Footer, W: number): Line[] {
   const text = footerText(footer)
-  const runs = [
-    R(text.history, 'press', 'history', 'foot'),
-    ...(text.cancelled === '' ? [] : [R(text.cancelled, 'dim', 'history', 'foot')]),
-    R('  '),
-    R(text.decisions, 'press', 'decisions', 'foot'),
-    R('  '),
-    R(text.legend, 'press', 'legend', 'foot'),
+  const items = [
+    [R(text.history, 'press', 'history', 'foot'), ...(text.cancelled === '' ? [] : [R(text.cancelled, 'dim', 'history', 'foot')])],
+    [R(text.decisions, 'press', 'decisions', 'foot')],
+    [R(text.legend, 'press', 'legend', 'foot')],
   ]
-  return L([...runs, R(' '.repeat(Math.max(1, W - runsCols(runs) - cols(CLOSE)))), R(CLOSE, 'press', 'close', 'foot')])
+  const rows: Run[][] = [[]]
+  for (const item of items) {
+    const row = rows[rows.length - 1]!
+    const runs = row.length === 0 ? item : [R('  '), ...item]
+    const room = rows.length === 1 ? W - 1 - cols(CLOSE) : W
+    if (runsCols(row) + runsCols(runs) <= room) row.push(...runs)
+    else rows.push([...item])
+  }
+  const [first = [], ...rest] = rows
+  return [L([...first, R(' '.repeat(W - runsCols(first) - cols(CLOSE))), R(CLOSE, 'press', 'close', 'foot')]), ...rest.map(runs => L(runs))]
 }
 
 /** The frame fitted to the width, its runs that carry the open key marked sel, then ━━ 詳細 and the open block. The

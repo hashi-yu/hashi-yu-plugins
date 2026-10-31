@@ -87,6 +87,7 @@ type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash }
 
 function world(on: On, records: Record<string, string>, { rows = [], bash }: World = {}) {
   const status: (string | undefined)[] = []
+  const closes: string[] = []
   const reads = { audit: 0 }
   const clock = mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -121,7 +122,11 @@ function world(on: On, records: Record<string, string>, { rows = [], bash }: Wor
     status.push(e.text)
     return { value: undefined }
   })
-  return { status, reads, clock }
+  on('ui.close', (_, e) => {
+    closes.push(e.id)
+    return { value: undefined }
+  })
+  return { status, closes, reads, clock }
 }
 
 async function openTrack($: Engine) {
@@ -384,6 +389,33 @@ test('with an active record beside a stopped one, the active one is drawn and th
   expect(await row(ui, /^▸ ほかのタスク/)).toMatch(/^▸ ほかのタスク 1 \(中止 1\)  ▸ 決めたこと 0  ▸ 記号 +\[閉じる\]$/)
   await ui.press({ key: 'history@foot' })
   expect(await row(ui, /作業の見える化/)).toBe('✕ 12:02 作業の見える化 /track の試作 中止')
+  await ui.unmount()
+})
+
+test('in a terminal pane 40 to 52 columns wide, and on desktop, the footer keeps a whole 閉じる beside items that wrap, and pressing it closes the pane', async ($, on) => {
+  const { closes, clock } = world(on, { 'track.todo.md': STOPPED_TWO_ROUNDS, 'picker.todo.md': NO_ROUNDS })
+  await openTrack($)
+  for (let columns = 40; columns <= 52; columns++) {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'terminal' })
+    expect((await ui.find({ key: 'close@foot' }))?.text, `${columns}`).toBe('[閉じる]')
+    expect(await row(ui, /\[閉じる\]$/), `${columns}`).toMatch(/^▸ ほかのタスク 1 \(中止 1\) .*\[閉じる\]$/)
+    expect((await screen(ui)).filter(line => cols(line) > columns), `${columns}`).toEqual([])
+    await ui.press({ key: 'close@foot' })
+    await clock.settle()
+    expect(closes.splice(0), `${columns}`).toEqual(['pstack-track'])
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'desktop' })
+  const foot = (((await ui.drawn()) as unknown as Drawn).children ?? []).at(-1) as Drawn
+  const [items, close] = (foot.children ?? []).flat(Infinity) as Drawn[]
+  const keys = (node: unknown) => walk(node).filter(one => one.type === 'Button').map(one => one.props.key)
+  expect(items!.props).toMatchObject({ flexWrap: 'wrap', flexShrink: 1, minWidth: 0 })
+  expect(keys(items)).toEqual(['history@foot', 'decisions@foot', 'legend@foot'])
+  expect(close!.props.flexShrink).toBe(0)
+  expect(keys(close)).toEqual(['close@foot'])
+  await ui.press({ key: 'close@foot' })
+  await clock.settle()
+  expect(closes.splice(0)).toEqual(['pstack-track'])
   await ui.unmount()
 })
 

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { NO_OPEN, board as view, buttonKeys, frameText, paint, press } from '../hooks/board'
+import { CLOSE, NO_OPEN, board as view, buttonKeys, footerText, frameText, paint, press } from '../hooks/board'
 import type { BoardInput, Frame } from '../hooks/board'
 import { cols } from '../hooks/cells'
 import type { Key, Open } from '../types'
@@ -38,6 +38,21 @@ test('from 40 to 120 columns, closed and with every detail open, no line runs pa
         const keys = buttonKeys(frame)
         expect(keys.filter((key, i) => keys.indexOf(key) !== i), `${scene.name} at ${width} with ${JSON.stringify(open)}`).toEqual([])
       }
+})
+
+test('from 40 to 120 columns the footer ends its first line with a whole [閉じる], keeps every item whole, and takes a second line only when one does not hold it', () => {
+  for (const scene of SCENES)
+    for (let width = 40; width <= 120; width++) {
+      const at = `${scene.name} at ${width}`
+      const foot = board(input(scene, width)).lines.filter(one => one.runs.some(run => run.site === 'foot'))
+      expect(foot[0]?.runs.at(-1), at).toMatchObject({ text: CLOSE, key: 'close' })
+      expect(cols(foot[0]!.runs.map(run => run.text).join('')), at).toBe(width)
+      const words = footerText(view(input(scene, width)).footer)
+      const drawn = (key: string) => foot.flatMap(one => one.runs).filter(run => run.key === key).map(run => run.text).join('')
+      expect([drawn('history'), drawn('decisions'), drawn('legend')], at).toEqual([`${words.history}${words.cancelled}`, words.decisions, words.legend])
+      const oneLine = cols(`${words.history}${words.cancelled}  ${words.decisions}  ${words.legend} ${CLOSE}`) <= width
+      expect(foot.length === 1, at).toBe(oneLine)
+    }
 })
 
 test('on the closed frame each task of the latest round is drawn once, ◉ marks at most one, and あなたの番 shows exactly when nobody works', () => {

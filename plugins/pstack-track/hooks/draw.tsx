@@ -369,9 +369,18 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
   /** A footer item: the ▸ chevron against its Button, so the row starts at the left edge with the lines above it
    *  instead of inside the native button's padding. */
   const more = (id: string, key: PressKey, label: string) => tight([img(ICON['▸']), button(id, key, label.replace(/^▸ /, ''))])
+  /** The items wrap in the room 閉じる leaves, and 閉じる keeps its width at the right end of the first line, as on the
+   *  terminal, so a narrow pane never pushes out the one control that closes it. */
   const footer = (f: Footer) => {
     const words = footerText(f)
-    return row([more('history@foot', 'history', `${words.history}${words.cancelled}`), more('decisions@foot', 'decisions', words.decisions), more('legend@foot', 'legend', words.legend), spacer(), button('close@foot', 'close', '閉じる')], 'sm')
+    return (
+      <Box flexDirection="row" alignItems="flex-start" gap="sm">
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="sm" flexGrow={1} flexShrink={1} minWidth={0}>
+          {[more('history@foot', 'history', `${words.history}${words.cancelled}`), more('decisions@foot', 'decisions', words.decisions), more('legend@foot', 'legend', words.legend)]}
+        </Box>
+        {fixed(button('close@foot', 'close', '閉じる'))}
+      </Box>
+    )
   }
 
   /** A block line. Text to read is one Text of Texts, so it wraps as a paragraph; a line that presses is a Button of
