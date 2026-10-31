@@ -297,6 +297,7 @@ def render_markdown(report: Report) -> str:
     base7, head7 = report.base[:7], report.head[:7]
     compare_url = f"https://github.com/{report.repo}/compare/{report.base}...{report.head}"
     unrelated = report.status == NO_COMMON_ANCESTOR
+    unchecked = "共通の祖先がないため比較できず、検査していません。"
     count = "" if unrelated else f"（新しいコミット {report.total_commits} 件）"
     out = [
         f"# pstack upstream: {base7}...{head7}",
@@ -351,7 +352,9 @@ def render_markdown(report: Report) -> str:
         "このアドオンのルールが前提にしているファイルです。参考情報で、これだけでは要確認になりません。",
         "",
     ]
-    if report.dependency_changes:
+    if unrelated:
+        out.append(unchecked)
+    elif report.dependency_changes:
         for change in report.dependency_changes:
             line = f"- {md_code(change.path)}（{change.status}）"
             if change.previous_path and change.previous_path != change.path:
@@ -364,10 +367,12 @@ def render_markdown(report: Report) -> str:
         "",
         "## 重なりの可能性（キーワード）",
         "",
-        "差分の追加行からキーワードを探しました。見つかった場合、上流がこのアドオンと同じ機能を持ち始めた可能性があります。",
+        "差分の追加行からキーワードを探します。見つかった場合、上流がこのアドオンと同じ機能を持ち始めた可能性があります。",
         "",
     ]
-    if report.overlap_hits:
+    if unrelated:
+        out.append(unchecked)
+    elif report.overlap_hits:
         for keyword in dict.fromkeys(hit.keyword for hit in report.overlap_hits):
             hits = [hit for hit in report.overlap_hits if hit.keyword == keyword]
             out.append(f"- {md_code(keyword)}: {len(hits)} 行")
@@ -396,7 +401,9 @@ def render_markdown(report: Report) -> str:
             out.append("すべてのロールが上流にあります。")
 
     out += ["", "## コミット一覧", ""]
-    if report.commits:
+    if unrelated:
+        out.append(unchecked)
+    elif report.commits:
         for c in report.commits[:MAX_COMMITS_SHOWN]:
             url = f"https://github.com/{report.repo}/commit/{c.sha}"
             out.append(f"- [`{c.sha[:7]}`]({url}) {md_code(c.title)}（{c.author}、{c.date[:10]}）")
@@ -421,7 +428,7 @@ def render_markdown(report: Report) -> str:
         "",
         "## 次にやること",
         "",
-        "1. 上の変更を読み、次のどれにするか決めます。",
+        f"1. {'上流の履歴を直接確認し' if unrelated else '上の変更を読み'}、次のどれにするか決めます。",
         "   - 上流を採用する。上流の機能で足りるなら、このアドオンの該当部分を削除します。",
         "   - アドオンを直す。上流の変更でルールが合わなくなったら、`external-seats.md` などを直します。",
         "   - 無視する。このアドオンに関係のない変更です。",

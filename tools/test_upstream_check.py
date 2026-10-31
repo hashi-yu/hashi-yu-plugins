@@ -212,7 +212,7 @@ class UpstreamCheckTest(unittest.TestCase):
 
     def test_no_common_ancestor_report_does_not_claim_no_changes(self):
         md = uc.render_markdown(uc.unrelated_report(CONFIG, "acbfadf", HEAD, ALL_ROLES))
-        for absent in ("変更はありません", "キーワードは見つかりませんでした", "新しいコミットはありません", "上の変更を読み"):
+        for absent in ("変更はありません", "キーワードは見つかりませんでした", "新しいコミットはありません", "探しました", "上の変更を読み"):
             self.assertNotIn(absent, md)
         for heading in ("依存ファイルの変更", "重なりの可能性（キーワード）", "コミット一覧"):
             self.assertIn("検査していません", section(md, heading))
