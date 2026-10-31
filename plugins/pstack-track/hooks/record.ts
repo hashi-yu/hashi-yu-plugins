@@ -34,10 +34,10 @@ export const isActive = (track: Track) => track.cancelled === null && (cursorOf(
 /** What the top half draws. shown is the newest active record this session wrote, and none once all of those are
  *  finished or stopped, so another session's task never reads as this one's. With no record written by this session,
  *  it is the newest active record of all. elsewhere is every other active record this session did not write, newest
- *  first. */
-export function focusOf(all: Track[], mine: readonly string[]): { shown: Track | undefined; elsewhere: Track[] } {
+ *  first. A record is this session's when it wrote that path in auditDir, so one of the same name in a worktree is not. */
+export function focusOf(all: Track[], wrote: readonly string[], auditDir: string): { shown: Track | undefined; elsewhere: Track[] } {
   const active = all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)
-  const ours = (track: Track) => mine.includes(track.file)
+  const ours = (track: Track) => wrote.includes(`${auditDir}/${track.file}`)
   const shown = all.some(ours) ? active.find(ours) : active[0]
   return { shown, elsewhere: active.filter(track => track !== shown && !ours(track)) }
 }

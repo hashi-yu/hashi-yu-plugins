@@ -70,7 +70,7 @@ export const register: Register = on => {
     const open = await read($, openAtom)
     const now = await read($, nowAtom)
     const auditDir = await read($, auditDirAtom)
-    const { shown: track, elsewhere } = focusOf(all, activity.records)
+    const { shown: track, elsewhere } = focusOf(all, activity.records, auditDir)
     const view = board({ track, others: all.filter(one => one !== track), elsewhere, activity, width: Math.max(MIN_COLS, e.props.bodyColumns), open, now, auditDir })
     const onPress = (key: Key) =>
       void update($, openAtom, was => press(was, key, view.keys))

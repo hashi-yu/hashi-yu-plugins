@@ -111,9 +111,7 @@ function adopt(a: Activity, card: AgentCard): { card: AgentCard; held: Activity[
   return { card: early === undefined ? card : { ...card, written: early.written, lastCall: early.lastCall }, held }
 }
 
-/** The file name of an .audit record, by its name alone: the root the pane reads and the path a write names can spell
- *  one folder two ways, through a symlink. */
-const recordName = (path: string): string | null => /\/\.audit\/([^/]+\.todo\.md)$/.exec(path)?.[1] ?? null
+const recordPath = (path: string): string | null => (/\/\.audit\/[^/]+\.todo\.md$/.test(path) ? path : null)
 
 /**
  * The one writer. Pure and total: every event on every state returns a state, and the same event applied twice lands
@@ -243,7 +241,7 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       return card === undefined || card.origin === 'live' || card.unseenWrites ? a : { ...a, agents: { ...a.agents, [ev.by]: { ...card, unseenWrites: true } } }
     }
     case 'write.seen': {
-      const records = appendUnique(a.records, recordName(ev.path), CAP.records)
+      const records = appendUnique(a.records, recordPath(ev.path), CAP.records)
       if (ev.by === 'main') return { ...a, records, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
       const card = a.agents[ev.by]
       if (card === undefined) return hold({ ...a, records }, ev.by, was => ({ ...was, written: appendUnique(was.written, ev.path, CAP.written) }))
