@@ -3,7 +3,7 @@ import type { SessionMessage, ToolCallResult } from 'claude-code'
 
 import { CAP, EMPTY, bashResult, callSeen, chipOf, modelAlias, reduce, replay, seatArgv, seatsBeside, started, writeResult } from '../hooks/activity'
 import type { ActivityEvent } from '../hooks/activity'
-import type { Activity, AgentId, ToolUseId } from '../types'
+import type { Activity, ActorId, AgentId, ToolUseId } from '../types'
 
 const NOW = new Date(2026, 9, 30, 15, 0).getTime()
 const A1 = 'a1' as AgentId
@@ -115,6 +115,19 @@ test('a write counts once its result says the file changed, and live and replaye
   const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'tu1', tool: 'Agent', input: { description: '表を埋める', prompt: 'p', subagent_type: 'pstack:poteto-agent' }, agentId: 'a1', result: { status: 'completed', agentId: 'a1', content: [] } }] }]
   const replayed = fold(replay(rows, { a1: [{ role: 'assistant', text: '', toolUses: used }] }, NOW))
   expect(replayed.agents[A1]?.written).toEqual(live.agents[A1]?.written)
+})
+
+test('a write to an .audit record names it as this session\'s, from main or from an agent with no card yet, and keeps it however many files follow', () => {
+  const writes = (paths: string[], by: ActorId = 'main'): ActivityEvent[] => paths.map(path => ({ kind: 'write.seen', by, path }))
+  const after = fold([
+    ...writes(['/proj/.audit/mine.todo.md', '/proj/src/a.ts', '/proj/.audit/notes.md']),
+    ...writes(['/proj/.audit/agent.todo.md'], A1),
+    ...writes(Array.from({ length: CAP.written + 1 }, (_, i) => `/proj/src/f${i}.ts`)),
+    ...writes(['/proj/.audit/mine.todo.md']),
+  ])
+  expect(after.records).toEqual(['mine.todo.md', 'agent.todo.md'])
+  const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w1', tool: 'Write', input: { file_path: '/proj/.audit/mine.todo.md', content: 'x' }, result: { filePath: '/proj/.audit/mine.todo.md' } }] }]
+  expect(fold(replay(rows, {}, NOW)).records).toEqual(['mine.todo.md'])
 })
 
 test('a rebuild counts a write only when a stored result shows it, and marks a replayed agent whose writes it could not confirm, never a live one', () => {

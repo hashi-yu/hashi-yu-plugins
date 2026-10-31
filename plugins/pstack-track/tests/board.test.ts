@@ -5,7 +5,7 @@ import { CLOSE, NO_OPEN, board as view, buttonKeys, footerText, frameText, paint
 import type { BoardInput, Frame } from '../hooks/board'
 import { cols } from '../hooks/cells'
 import type { Key, Open, Track } from '../types'
-import { FEATURE, FEATURE_STEPS, NOW, STOPPED_TWO_ROUNDS, TWO_ROUNDS, record } from './fixtures'
+import { FEATURE, FEATURE_STEPS, NOW, STOPPED_TWO_ROUNDS, THEIRS, TWO_ROUNDS, record } from './fixtures'
 import { SCENES, input, parse } from './scenes'
 
 /** The terminal frame of a scene: the view painted. */
@@ -159,6 +159,19 @@ test('with records but none in progress, the title says 何もない with no あ
   expect(lines.at(-1)).toMatch(/^▸ ほかのタスク 2 \(中止 1\)  ▸ 決めたこと 0  ▸ 記号 +\[閉じる\]$/)
 })
 
+test('an active record another session wrote shows under the title with how many there are and its minutes since it changed, and a press lists each one', () => {
+  const scene = SCENES.find(one => one.name === 'another session')!
+  const lines = text(board(input(scene, 80)))
+  expect(lines[0]).toMatch(/^▶ 細い幅のペイン/)
+  expect(lines[1]).toBe('▷ 別のセッションが進行中  別のセッションの作業  12分前')
+  const older = parse('older.todo.md', THEIRS.replace('# 別のセッションの作業', '# もう 1 つの作業'), NOW - 60 * 60_000)
+  expect(text(board({ ...input(scene, 80), elsewhere: [...scene.elsewhere!, older] }))[1]).toBe('▷ 別のセッションが進行中 2  別のセッションの作業  12分前')
+  const open = board(input(scene, 80, { frame: 'elsewhere', inner: [] }))
+  expect(open.lines.filter(one => one.key === 'history/theirs.todo.md').map(one => one.runs.map(run => run.text).join(''))).toEqual(['▷ 12:02 別のセッションの作業 試作'])
+  const nothing = text(board({ ...input(scene, 80), track: undefined, others: [scene.track!, ...scene.others] }))
+  expect(nothing.slice(0, 2)).toEqual(['◇ 何もない  進んでいる作業はない', '▷ 別のセッションが進行中  別のセッションの作業  12分前'])
+})
+
 test('a press on a record in ほかのタスク opens what it holds: the request, the purpose, the 中止 reason, the steps and the latest round\'s tasks', () => {
   const stopped = parse('s.todo.md', STOPPED_TWO_ROUNDS, NOW - 60_000)
   const finished = parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW)
@@ -213,7 +226,7 @@ test('the task detail carries the request, the purpose and the playbook, and the
   expect(history.some(one => /^✕ 12:02 作業の見える化 \/track の試作 中止$/.test(one))).toBe(true)
 })
 
-const alone = (track: Track, width = 80): BoardInput => ({ track, others: [], activity: EMPTY, width, open: NO_OPEN, now: NOW, auditDir: '/proj/.audit' })
+const alone = (track: Track, width = 80): BoardInput => ({ track, others: [], elsewhere: [], activity: EMPTY, width, open: NO_OPEN, now: NOW, auditDir: '/proj/.audit' })
 
 test('a heading that drops the word playbook or writes it in lower case draws the same step names, and an unknown name draws step numbers beside that name', () => {
   const bar = (paren: string) => view(alone(parse('f.todo.md', FEATURE.replace('(Feature playbook)', `(${paren})`)))).bar

@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { focusOf, isActive, parseTrack, taskStates } from '../hooks/record'
-import { FEATURE, NOW, NO_ROUNDS, STOPPED_TWO_ROUNDS, THREE_ROUNDS, TWO_ROUNDS, playbook, record } from './fixtures'
+import { FEATURE, NOW, NO_ROUNDS, STOPPED_TWO_ROUNDS, THEIRS, THREE_ROUNDS, TWO_ROUNDS, playbook, record } from './fixtures'
 
 test('the parser keeps each step with its text and note, and a skip: note marks the step skipped', () => {
   const track = parseTrack('t.todo.md', TWO_ROUNDS, NOW)!
@@ -74,8 +74,20 @@ test('the board draws the newest active record, and none when no record is activ
   const stopped = parseTrack('s.todo.md', STOPPED_TWO_ROUNDS, NOW)!
   const finished = parseTrack('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW - 5_000)!
   expect([isActive(active), isActive(stopped), isActive(finished)]).toEqual([true, false, false])
-  expect(focusOf([stopped, finished, active])).toBe(active)
-  expect(focusOf([finished, stopped])).toBeUndefined()
-  expect(focusOf([{ ...finished, mtimeMs: NOW + 1_000 }, stopped])).toBeUndefined()
-  expect(focusOf([])).toBeUndefined()
+  expect(focusOf([stopped, finished, active], []).shown).toBe(active)
+  expect(focusOf([finished, stopped], []).shown).toBeUndefined()
+  expect(focusOf([{ ...finished, mtimeMs: NOW + 1_000 }, stopped], []).shown).toBeUndefined()
+  expect(focusOf([], []).shown).toBeUndefined()
+})
+
+test('the board draws the newest active record this session wrote, none once those are all done, and the newest active one of all when this session wrote none; the active records it did not write are elsewhere', () => {
+  const mine = parseTrack('mine.todo.md', FEATURE, NOW - 60_000)!
+  const theirs = parseTrack('theirs.todo.md', THEIRS, NOW)!
+  const older = parseTrack('older.todo.md', THREE_ROUNDS, NOW - 120_000)!
+  const done = parseTrack('done.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW + 1_000)!
+  expect(focusOf([theirs, mine, older], ['mine.todo.md'])).toEqual({ shown: mine, elsewhere: [theirs, older] })
+  expect(focusOf([theirs, done, older, mine], ['done.todo.md', 'mine.todo.md'])).toEqual({ shown: mine, elsewhere: [theirs, older] })
+  expect(focusOf([theirs, done, older], ['done.todo.md'])).toEqual({ shown: undefined, elsewhere: [theirs, older] })
+  expect(focusOf([older, theirs, done], [])).toEqual({ shown: theirs, elsewhere: [older] })
+  expect(focusOf([older, theirs], ['gone.todo.md'])).toEqual({ shown: theirs, elsewhere: [older] })
 })

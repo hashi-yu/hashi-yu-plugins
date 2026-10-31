@@ -6,7 +6,7 @@ import { NESTED_LIMIT } from '../hooks/activity'
 import { CSS, est } from '../hooks/art'
 import { LEGEND } from '../hooks/board'
 import { cols } from '../hooks/cells'
-import { ARENA, FEATURE, FEATURE_STEPS, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, TWO_ROUNDS, playbook, record } from './fixtures'
+import { ARENA, FEATURE, FEATURE_STEPS, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, THEIRS, TWO_ROUNDS, playbook, record } from './fixtures'
 
 const ROOT = '/proj'
 const AUDIT = `${ROOT}/.audit`
@@ -573,6 +573,26 @@ test('with only finished and stopped records the title says 何もない with no
     expect(await row(ui, /^│ ?中止/)).toMatch(/^│ ?中止 ?README の手順に切り替えた \(readme-setup\)$/)
     expect(await row(ui, /各クライアント/)).toMatch(/^│ ?✕ ?各クライアントのモデル一覧を数える$/)
     await ui.press({ key: 'history@foot' })
+    await ui.unmount()
+  }
+})
+
+test('in a folder another session also records in, the pane draws the record this session wrote and names the other one under the title, on terminal and desktop', async ($, on) => {
+  const { clock } = world(on, { 'theirs.todo.md': THEIRS, 'mine.todo.md': FEATURE })
+  await openTrack($)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await screen(ui))[0]).toBe(' ⏸ あなたの番  別のセッションの作業')
+  await ui.unmount()
+  await $.tool.call({ tool: 'Edit', file_path: `${AUDIT}/mine.todo.md`, old_string: '- [ ] 5.', new_string: '- [x] 5.', tool_use_id: 'w1' })
+  await clock.settle()
+  for (const surface of SURFACES) {
+    ui = await $.ui.mount({ ...PANE, surface })
+    const lines = await screen(ui)
+    expect(lines[0]).toMatch(surface === 'terminal' ? /^ ⏸ あなたの番  細い幅のペイン/ : /^⏸あなたの番細い幅のペイン/)
+    expect(lines[1]).toBe('▷ 別のセッションが進行中  別のセッションの作業  0分前')
+    await ui.press({ key: 'elsewhere' })
+    expect(await row(ui, /^▷ ?12:02/)).toMatch(/^▷ ?12:02 ?別のセッションの作業 ?試作$/)
+    await ui.press({ key: 'elsewhere' })
     await ui.unmount()
   }
 })
