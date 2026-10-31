@@ -15,6 +15,10 @@ const fold = (events: readonly ActivityEvent[], from: Activity = EMPTY) => event
 const request: ActivityEvent = { kind: 'agent.requested', toolUseId: TU1, at: NOW, parent: 'main', effort: 'xhigh', requestedModel: 'opus', description: '表を埋める', prompt: 'Read the skill' }
 const start: ActivityEvent = { kind: 'agent.started', toolUseId: TU1, agentId: A1, at: NOW + 1000, parent: 'main', type: 'pstack:poteto-agent', name: null, model: 'claude-opus-4-1', description: '表を埋める', prompt: 'Read the skill', background: true, resumed: false, origin: 'live' }
 const end: ActivityEvent = { kind: 'agent.ended', agentId: A1, at: NOW + 60_000, durationMs: 59_000, reason: 'answer', answer: '埋めた' }
+/** A second run of A1: its request, its resumed start and its end. */
+const request2: ActivityEvent = { ...request, toolUseId: TU2, at: NOW + 119_000, effort: 'high', description: '表を直す', prompt: 'Fix the table' }
+const resumed: ActivityEvent = { ...start, toolUseId: TU2, at: NOW + 120_000, model: 'claude-sonnet-4-5', description: '表を直す', prompt: 'Fix the table', resumed: true }
+const end2: ActivityEvent = { ...end, at: NOW + 180_000, answer: '直した' }
 
 function permutations<T>(items: readonly T[]): T[][] {
   if (items.length <= 1) return [[...items]]
@@ -50,9 +54,6 @@ test('a resumed start reopens a done card and its next end closes it, while a pl
 })
 
 test('a resumed run takes its own call\'s toolUseId, description, brief, model and effort and ends with its own report, wherever its request lands', () => {
-  const request2: ActivityEvent = { ...request, toolUseId: TU2, at: NOW + 119_000, effort: 'high', description: '表を直す', prompt: 'Fix the table' }
-  const resumed: ActivityEvent = { ...start, toolUseId: TU2, at: NOW + 120_000, model: 'claude-sonnet-4-5', description: '表を直す', prompt: 'Fix the table', resumed: true }
-  const end2: ActivityEvent = { ...end, at: NOW + 180_000, answer: '直した' }
   const first = fold([request, start, end])
   const orders = [[request2, resumed, end2], [resumed, request2, end2], [resumed, end2, request2]]
   const again = fold(orders[0]!, first)
@@ -62,6 +63,16 @@ test('a resumed run takes its own call\'s toolUseId, description, brief, model a
   // A resume that brings no words of its own keeps the ones of the run before it.
   const bare: ActivityEvent = { ...start, toolUseId: TU2, at: NOW + 120_000, description: '', prompt: '', resumed: true }
   expect(fold([bare], first).agents[A1]).toMatchObject({ toolUseId: TU2, description: '表を埋める', brief: 'Read the skill', model: 'claude-opus-4-1', effort: 'xhigh', run: { state: 'running' } })
+})
+
+test('a resumed run whose end is stored before its start stays done with that end\'s report, and every order of its request, start and end lands on one card', () => {
+  const first = fold([request, start, end])
+  const endFirst = fold([end2, resumed], first).agents[A1]
+  expect(endFirst?.run).toMatchObject({ state: 'done', endedAt: NOW + 180_000, report: '直した' })
+  expect(endFirst?.startedAt).toBe(NOW + 120_000)
+  expect(fold([request2, resumed], first).agents[A1]?.run).toEqual({ state: 'running' })
+  const inOrder = fold([request2, resumed, end2], first)
+  for (const order of permutations([request2, resumed, end2])) expect(fold(order, first)).toEqual(inOrder)
 })
 
 test('a replayed transcript where one agent ran twice shows the second run\'s call and report, and no report when the second run left none', () => {

@@ -95,7 +95,8 @@ const appendUnique = (list: string[], item: string | null, cap: number) =>
  *   effort null; a request that finds its card by its toolUseId patches its effort and fills its brief.
  * - agent.ended before its start makes a stub card, which the start then fills; a later start that is not a resume
  *   never reopens a done card. A resumed start reopens it with its own toolUseId, description, brief, model and
- *   effort wherever they are not empty, and the next end closes it with its report.
+ *   effort wherever they are not empty, and the next end closes it with its report. An end at or after the resumed
+ *   start's time is that run's own, landed first, so the start leaves it done.
  * - A replayed event (at null) creates an absent card or fills an empty field, and on a replayed card a replayed
  *   resume and its end replace the run before them. It never overwrites a time, a run or an effort that a live event
  *   set, because the rebuild may land after the first live turn began recording.
@@ -145,7 +146,10 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         origin: ev.origin,
       }
       if (was === undefined) return { ...a, pending: rest, agents: capAgents({ ...a.agents, [ev.agentId]: fresh }) }
-      const reopened = ev.resumed && ev.origin === 'live'
+      const resumedLive = ev.resumed && ev.origin === 'live'
+      // A spawn and a turn's end are recorded apart, so a resumed run's own end can land first. A done run that ended
+      // at or after this start is this one's.
+      const endedSince = was.run.state === 'done' && was.run.endedAt !== null && ev.at !== null && was.run.endedAt >= ev.at
       // A resume is the agent's latest run, so its call's values come first; a replayed one never outranks a live card.
       const [first, second] = ev.resumed && (ev.origin === 'live' || was.origin === 'replayed') ? [fresh, was] : [was, fresh]
       const card: AgentCard = {
@@ -160,8 +164,8 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         brief: first.brief === '' ? second.brief : first.brief,
         briefChars: first.brief === '' ? second.briefChars : first.briefChars,
         background: was.background || fresh.background,
-        startedAt: reopened ? ev.at : (was.startedAt ?? ev.at),
-        run: reopened ? RUNNING : was.run,
+        startedAt: resumedLive ? ev.at : (was.startedAt ?? ev.at),
+        run: resumedLive && !endedSince ? RUNNING : was.run,
         origin: ev.origin === 'live' ? 'live' : was.origin,
       }
       return { ...a, pending: rest, agents: { ...a.agents, [ev.agentId]: card } }
