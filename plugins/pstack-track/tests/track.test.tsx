@@ -83,9 +83,10 @@ function walk(node: unknown, inButton = false, overImage = false, afloat = false
 }
 
 type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string }; pr?: { number: number; action: 'created'; url?: string } } }
-type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash }
+/** files: what fs.read answers for a path outside .audit, such as a seat's prompt file. */
+type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash; files?: Record<string, string> }
 
-function world(on: On, records: Record<string, string>, { rows = [], bash }: World = {}) {
+function world(on: On, records: Record<string, string>, { rows = [], bash, files = {} }: World = {}) {
   const status: (string | undefined)[] = []
   const closes: string[] = []
   const reads = { audit: 0 }
@@ -117,7 +118,7 @@ function world(on: On, records: Record<string, string>, { rows = [], bash }: Wor
           : [],
     }
   })
-  on('fs.read', (_, e) => ({ value: records[e.path.slice(`${AUDIT}/`.length)] ?? '' }))
+  on('fs.read', (_, e) => ({ value: e.path.startsWith(`${AUDIT}/`) ? (records[e.path.slice(`${AUDIT}/`.length)] ?? '') : (files[e.path] ?? '') }))
   on('ui.status', (_, e) => {
     status.push(e.text)
     return { value: undefined }
@@ -225,6 +226,28 @@ test('a seat launched through Bash hangs beside main as ◇1, and a Stop snapsho
   await ui.press({ key: 'seats:main@board' })
   expect(await row(ui, /^外部席/)).toBe('外部席 1 席  起動したもの: main')
   expect(await row(ui, /^◇ /)).toMatch(/^◇ 済み .*· write · opencode:prov\/model-x$/)
+  await ui.unmount()
+})
+
+test('a seat whose prompt file reads back before the seat\'s own write lands still shows that prompt as its brief in the seats detail', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, { files: { '/w/p1.txt': 'Review the diff in /w/diff.txt' }, bash: () => ({ stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' }) })
+  // A slow host: every write of the activity that holds the seat with no brief yet lands 30 ms late.
+  let held = 0
+  on('state.set', async (_, e, next) => {
+    const seats = (e.value as { value?: { seats?: Record<string, { brief: string | null }> } } | undefined)?.value?.seats
+    if (seats?.s1?.brief === null) {
+      held += 1
+      await clock.sleep(30)
+    }
+    return next(e)
+  })
+  await openTrack($)
+  await $.tool.call({ tool: 'Bash', command: 'python3 /p/seat_runner.py write opencode:prov/model-x /w /w/p1.txt high', run_in_background: true, tool_use_id: 's1' })
+  await clock.advance(100)
+  expect(held).toBeGreaterThan(0)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'seats:main@board' })
+  expect(await row(ui, /^ 指示 /)).toBe(' 指示 Review the diff in /w/diff.txt')
   await ui.unmount()
 })
 

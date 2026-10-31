@@ -37,8 +37,10 @@ export function observe(on: On): void {
     void stamp
       .then(at => {
         const events = [...(e.tool === 'Agent' ? [requested(e, at)] : []), ...callSeen(e, at)]
-        for (const event of events) if (event.kind === 'seat.started') void briefOf($, event.toolUseId, event.promptFile)
-        return record($, events)
+        // After the seat is stored: a brief for a seat the atom does not hold yet is dropped, and it is read only once.
+        return record($, events).then(() => {
+          for (const event of events) if (event.kind === 'seat.started') void briefOf($, event.toolUseId, event.promptFile)
+        })
       })
       .catch(() => undefined)
     const answer = next(e)
