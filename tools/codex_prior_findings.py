@@ -18,6 +18,7 @@ EXIT_ERROR = 2
 BOT = "github-actions[bot]"
 SECTION_LIMIT = 40000
 TEXT_LIMIT = 2000
+REPLY_LIMIT = 3
 NONE_TEXT = "前の回の指摘はありません。"
 
 REVIEW_RE = re.compile(r"<!-- codex-review:v1 ([A-Za-z0-9+/=]+) -->")

@@ -103,6 +103,13 @@ class CollectTest(unittest.TestCase):
         ]
         self.assertEqual(cpf.collect([], reviews), [])
 
+    def test_keeps_only_the_newest_replies_of_a_finding(self):
+        reviews = [line_comment(10, "2026-10-31T00:59:00Z", "pr9-1-1", 0)]
+        reviews += [reply(20 + n, f"2026-10-31T01:0{n}:00Z", 10, f"返信 {n}") for n in range(cpf.REPLY_LIMIT + 2)]
+        rounds = cpf.collect([result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, "x"))], reviews)
+        self.assertEqual([r["body"] for r in rounds[0]["findings"][0]["replies"]],
+                         [f"返信 {n}" for n in range(2, cpf.REPLY_LIMIT + 2)])
+
     def test_clips_long_text(self):
         long = "あ" * (cpf.TEXT_LIMIT + 10)
         rounds = cpf.collect([result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, long))], [])
@@ -134,6 +141,15 @@ class RenderTest(unittest.TestCase):
         text = cpf.render(rounds, limit=whole)
         self.assertTrue(text.startswith(f"長さの上限（{whole:,} 文字）を超えるので、古い 1 回分を省きました。"))
         self.assertEqual([r["round"] for r in section(text)], [2, 3, 4])
+
+    def test_keeps_the_newest_round_even_past_the_limit(self):
+        rounds = cpf.collect(
+            [result_comment(f"2026-10-31T0{n}:00:00Z", state(f"pr9-{n}-1", "a" * 40, "い" * 500)) for n in range(1, 3)],
+            [],
+        )
+        text = cpf.render(rounds, limit=10)
+        self.assertTrue(text.startswith("長さの上限（10 文字）を超えるので、古い 1 回分を省きました。"))
+        self.assertEqual([r["round"] for r in section(text)], [2])
 
 
 class MainTest(unittest.TestCase):
