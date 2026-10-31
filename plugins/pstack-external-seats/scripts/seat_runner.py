@@ -54,7 +54,7 @@ def parse_args(argv, env):
     mode, entry, workdir, prompt_file, effort = argv
     if mode not in MODES:
         raise UsageError(f"mode must be write or readonly, got: {mode}")
-    match = ENTRY.match(entry)
+    match = ENTRY.fullmatch(entry)
     if not match:
         raise UsageError(
             f"entry must look like opencode:provider/model, pi:provider/model, or cursor:model, got: {entry}")
