@@ -266,6 +266,29 @@ test('a seat launched through Bash hangs beside main as ◇1, and a Stop snapsho
   await ui.unmount()
 })
 
+test('a seat whose Bash result is in before the seat\'s own write lands keeps its task id, so a Stop that lists the task with no command keeps it running', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, { bash: () => ({ stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' }) })
+  // A slow host: the first write that holds the seat lands 30 ms late, after the Bash result is back.
+  let held = 0
+  on('state.set', async (_, e, next) => {
+    const seats = (e.value as { value?: { seats?: Record<string, { backgroundTaskId: string | null }> } } | undefined)?.value?.seats
+    if (seats?.s1?.backgroundTaskId === null && held === 0) {
+      held += 1
+      await clock.sleep(30)
+    }
+    return next(e)
+  })
+  await openTrack($)
+  await $.tool.call({ tool: 'Bash', command: 'python3 /p/seat_runner.py write opencode:prov/model-x /w /w/p1.txt high', run_in_background: true, tool_use_id: 's1' })
+  await clock.advance(100)
+  expect(held).toBe(1)
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'bg-1', type: 'shell', status: 'running', description: 'seat' }] })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^◇1$/ }))?.props.backgroundColor).toBe('permission')
+  await ui.unmount()
+})
+
 test('a seat whose prompt file reads back before the seat\'s own write lands still shows that prompt as its brief in the seats detail', async ($, on) => {
   const { clock } = world(on, { 'f.todo.md': FEATURE }, { files: { '/w/p1.txt': 'Review the diff in /w/diff.txt' }, bash: () => ({ stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' }) })
   // A slow host: every write of the activity that holds the seat with no brief yet lands 30 ms late.

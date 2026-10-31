@@ -228,6 +228,13 @@ test('a replayed card fills what the transcript holds but never overwrites what 
   expect(replayAlone.agents[A1]).toMatchObject({ origin: 'replayed', startedAt: null, run: { state: 'done', endedAt: null, reason: 'unknown' } })
 })
 
+test('a live launch of a seat the rebuild already replayed as done makes it run, in either order', () => {
+  const live: ActivityEvent = { kind: 'seat.started', toolUseId: TU1, at: NOW, parent: 'main', mode: 'write', entry: 'pi:x/y', runner: 'pi', model: 'x/y', effort: 'high', promptFile: '/w/p1.txt', origin: 'live' }
+  const replayed: ActivityEvent = { ...live, at: null, origin: 'replayed' }
+  expect(fold([replayed, live]).seats[TU1]).toMatchObject({ run: { state: 'running' }, startedAt: NOW, origin: 'live' })
+  expect(fold([live, replayed]).seats[TU1]).toMatchObject({ run: { state: 'running' }, startedAt: NOW, origin: 'live' })
+})
+
 test('a Stop snapshot closes the seat it no longer lists, keeps the one it lists, and ignores a seat started after it', () => {
   const seat = (id: ToolUseId, at: number, file: string): ActivityEvent => ({ kind: 'seat.started', toolUseId: id, at, parent: 'main', mode: 'write', entry: 'pi:x/y', runner: 'pi', model: 'x/y', effort: 'high', promptFile: file, origin: 'live' })
   const before = fold([

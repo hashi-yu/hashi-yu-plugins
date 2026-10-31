@@ -240,7 +240,13 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       const seat: Seat =
         was === undefined
           ? { ...fields, brief: null, backgroundTaskId: null, startedAt: at, run: origin === 'replayed' ? { state: 'done', endedAt: null, how: 'replayed' } : RUNNING, origin }
-          : { ...was, startedAt: was.startedAt ?? at, origin: origin === 'live' ? 'live' : was.origin }
+          : {
+              ...was,
+              startedAt: was.startedAt ?? at,
+              origin: origin === 'live' ? 'live' : was.origin,
+              // A rebuild can read a seat still in flight and replay it as done; its live launch says it runs.
+              ...(origin === 'live' && was.run.state === 'done' && was.run.how === 'replayed' ? { run: RUNNING } : {}),
+            }
       return { ...a, seats: capSeats({ ...a.seats, [ev.toolUseId]: seat }) }
     }
     case 'seat.task': {

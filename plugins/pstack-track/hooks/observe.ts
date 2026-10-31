@@ -31,7 +31,7 @@ export function record($: EngineInterface, events: readonly ActivityEvent[]): Pr
 export function observe(on: On): void {
   on('tool.call', ($, e, next) => {
     const stamp = $.clock.now()
-    void stamp
+    const stored = stamp
       .then(at => {
         const events = [...(e.tool === 'Agent' ? [requested(e, at)] : []), ...callSeen(e, at)]
         // After the seat is stored: a brief for a seat the atom does not hold yet is dropped, and it is read only once.
@@ -43,7 +43,8 @@ export function observe(on: On): void {
     const answer = next(e)
     if (e.tool === 'Bash') {
       const call = { command: e.command, tool_use_id: e.tool_use_id, agentId: e.agentId }
-      void Promise.all([answer, stamp])
+      // After the launch is stored: a task id for a seat the atom does not hold yet is dropped.
+      void Promise.all([answer, stamp, stored])
         .then(([r, at]) => record($, bashResult(call, r, at)))
         .catch(() => undefined)
     }
