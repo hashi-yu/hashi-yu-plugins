@@ -167,18 +167,18 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/review"
-          if ! mb=$(git merge-base "origin/$BASE" HEAD) || ! git -c core.quotepath=false diff "$mb" HEAD > "$out/diff.txt"; then
+          if ! mb=$(git merge-base "origin/$BASE" HEAD) || ! git -c core.quotepath=false diff "$mb" HEAD > "$out/diff.txt" || ! git -c core.quotepath=false diff --name-status "$mb" HEAD > "$out/files.txt"; then
             echo "::error::基準ブランチ $BASE との差分を取れません"
             exit 1
           fi
-          truncated=$(node -e 'const fs = require("fs"); const diff = fs.readFileSync(process.argv[1], "utf8"); fs.writeFileSync(process.argv[2], diff.slice(0, 60000)); process.stdout.write(String(diff.length > 60000))' "$out/diff.txt" "$out/diff-cut.txt")
           {
             cat "$out/codex-review-prompt.md"
             printf '\n\n# チェックアウト\n\n%s\n' "$GITHUB_WORKSPACE"
+            printf '\n\n# 差分の範囲\n\n分岐点: %s\nHEAD: %s\n\n変更したファイル:\n\n```text\n' "$mb" "$HEAD_SHA"
+            cat "$out/files.txt"
+            printf '```\n'
             printf '\n\n# 前の回の指摘とその扱い\n\n'
             cat "$out/prior.md"
-            printf '\n\n# 差分\n'
-            cat "$out/diff-cut.txt"
           } > "$out/prompt.md"
           cat > "$out/schema.json" <<'JSON'
           {"type":"object","properties":{"issues":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["high","medium"]},"file":{"type":"string"},"detail":{"type":"string"}},"required":["severity","file","detail"],"additionalProperties":false}}},"required":["issues"],"additionalProperties":false}
@@ -205,9 +205,9 @@ jobs:
           if [ -z "$used_model" ] || [ -z "$used_effort" ]; then
             echo "::warning::codex exec の見出しからモデルか effort を読めませんでした（model: ${used_model:-なし}、effort: ${used_effort:-なし}）"
           fi
-          common=(--arg request_id "$REQUEST_ID" --arg head_sha "$HEAD_SHA" --arg model "$used_model" --arg effort "$used_effort" --arg run_url "$RUN_URL" --argjson seconds "$secs" --argjson truncated "$truncated")
+          common=(--arg request_id "$REQUEST_ID" --arg head_sha "$HEAD_SHA" --arg model "$used_model" --arg effort "$used_effort" --arg run_url "$RUN_URL" --argjson seconds "$secs")
           if [ "$code" -eq 0 ] && jq -e '.issues | type == "array"' "$out/last.json" > /dev/null 2>&1; then
-            jq -c "${common[@]}" '{request_id: $request_id, head_sha: $head_sha, status: "completed", issues: .issues, model: $model, effort: $effort, run_url: $run_url, review_seconds: $seconds, truncated: $truncated}' "$out/last.json" > "$out/state.json"
+            jq -c "${common[@]}" '{request_id: $request_id, head_sha: $head_sha, status: "completed", issues: .issues, model: $model, effort: $effort, run_url: $run_url, review_seconds: $seconds}' "$out/last.json" > "$out/state.json"
           else
             if [ "$code" -eq 124 ]; then
               message="codex exec が 30 分で終わりませんでした"
@@ -218,7 +218,7 @@ jobs:
             else
               message="codex exec が終了コード $code で終わりました: $(tail -n 20 "$out/stderr.txt" | cut -c1-300)"
             fi
-            jq -nc "${common[@]}" --arg message "$message" '{request_id: $request_id, head_sha: $head_sha, status: "failed", message: $message, model: $model, effort: $effort, run_url: $run_url, review_seconds: $seconds, truncated: $truncated}' > "$out/state.json"
+            jq -nc "${common[@]}" --arg message "$message" '{request_id: $request_id, head_sha: $head_sha, status: "failed", message: $message, model: $model, effort: $effort, run_url: $run_url, review_seconds: $seconds}' > "$out/state.json"
           fi
           exit "$code"
 
@@ -402,7 +402,6 @@ jobs:
             jq -r --arg note "$note" '
               (if .status == "completed" then
                 "Codex のレビュー (\(.head_sha[0:7])): 指摘 \(.issues | length) 件 · \([.model, .effort] | map(select(. != null and . != "")) | join(" ") | if . == "" then "モデル不明" else . end) · \(.review_seconds) 秒"
-                + (if .truncated then "（差分の先頭 60,000 文字だけを見ました）" else "" end)
               else "Codex のレビュー: 失敗（\(.message // "理由不明")） \(.run_url)" end) + $note
             ' "$out/state.json"
             if [ "$status" = completed ] && [ "$POST" = failure ]; then
