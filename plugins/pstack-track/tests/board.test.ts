@@ -172,14 +172,14 @@ test('an active record another session wrote shows under the title with how many
   expect(nothing.slice(0, 2)).toEqual(['◇ 何もない  進んでいる作業はない', '▷ 別のセッションが進行中  別のセッションの作業  12分前'])
 })
 
-test('a press on a record in ほかのタスク opens what it holds: the request, the purpose, the 中止 reason, the steps and the latest round\'s tasks', () => {
+test('a press on a record in ほかのタスク opens what it holds: the request, the purpose, the 中止 reason, the decisions, the steps and the latest round\'s tasks', () => {
   const stopped = parse('s.todo.md', STOPPED_TWO_ROUNDS, NOW - 60_000)
   const finished = parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW)
   const nothing = { ...input(SCENES[0]!, 80), others: [finished, stopped] }
   const history = board({ ...nothing, open: { frame: 'history', inner: [] } })
   expect(history.lines.filter(one => one.key === 'history/s.todo.md' || one.key === 'history/d.todo.md')).toHaveLength(2)
   const open = text(board({ ...nothing, open: { frame: 'history', inner: ['history/s.todo.md'] } }))
-  expect(open).toEqual(expect.arrayContaining(['│ 記録 .audit/s.todo.md  1 分前に更新', '│ 依頼 pstack の動きを図で見せる mod を試作する', '│ 中止 README の手順に切り替えた (readme-setup)', '│ 段 ✓範囲 ⊘参考 ✓作成 ✓比較 ◉確認 ○決定', '│ 第 2 回のやること 1/2', '│ ✓ 日本語の見出しと凡例を足す', '│ ✕ あなた 詳しい表示を見て判断する']))
+  expect(open).toEqual(expect.arrayContaining(['│ 記録 .audit/s.todo.md  1 分前に更新', '│ 依頼 pstack の動きを図で見せる mod を試作する', '│ 中止 README の手順に切り替えた (readme-setup)', '│ 決めたこと 文章でなく図で示す · 全部日本語', '│ 段 ✓範囲 ⊘参考 ✓作成 ✓比較 ◉確認 ○決定', '│ 第 2 回のやること 1/2', '│ ✓ 日本語の見出しと凡例を足す', '│ ✕ あなた 詳しい表示を見て判断する']))
 })
 
 test('pressing a card opens its detail at the bottom with the model, the effort and the launcher, and a second press closes it', () => {
