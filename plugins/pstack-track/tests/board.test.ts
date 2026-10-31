@@ -1,10 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
+import { EMPTY } from '../hooks/activity'
 import { CLOSE, NO_OPEN, board as view, buttonKeys, footerText, frameText, paint, press } from '../hooks/board'
 import type { BoardInput, Frame } from '../hooks/board'
 import { cols } from '../hooks/cells'
-import type { Key, Open } from '../types'
-import { FEATURE_STEPS, record } from './fixtures'
+import type { Key, Open, Track } from '../types'
+import { FEATURE, FEATURE_STEPS, NOW, TWO_ROUNDS, record } from './fixtures'
 import { SCENES, input, parse } from './scenes'
 
 /** The terminal frame of a scene: the view painted. */
@@ -197,4 +198,22 @@ test('the task detail carries the request, the purpose and the playbook, and the
   expect(step).toEqual(expect.arrayContaining(['2. Gather references when the design space is open.', 'メモ skip: the operator set the direction.']))
   const history = text(board(input(scene, 80, { frame: 'history', inner: [] })))
   expect(history.some(one => /^✕ 12:02 作業の見える化 \/track の試作 中止$/.test(one))).toBe(true)
+})
+
+const alone = (track: Track, width = 80): BoardInput => ({ track, others: [], activity: EMPTY, width, open: NO_OPEN, now: NOW, auditDir: '/proj/.audit' })
+
+test('a heading that drops the word playbook or writes it in lower case draws the same step names, and an unknown name draws step numbers beside that name', () => {
+  const bar = (paren: string) => view(alone(parse('f.todo.md', FEATURE.replace('(Feature playbook)', `(${paren})`)))).bar
+  expect(bar('feature')).toEqual(bar('Feature playbook'))
+  expect(bar('Feature')).toEqual(bar('Feature playbook'))
+  const unknown = bar('Foo')
+  expect([unknown?.playbook, unknown?.steps.map(step => step.name)]).toEqual(['Foo', ['1', '2', '3', '4', '5', '6', '7', '8']])
+})
+
+test('a record started before today dates the start on the 実行 line, and the line still fits 40 columns', () => {
+  const overnight = parse('t.todo.md', TWO_ROUNDS.replace('開始: 2026-10-27 12:02', '開始: 2026-10-26 23:00').replace('### 第 1 回 12:02', '### 第 1 回 23:00').replace('### 第 2 回 12:12', '### 第 2 回 0:10'))
+  expect(view(alone(overnight)).divider).toEqual({ started: '10/26 23:00', elapsed: 1140 })
+  const divider = line(board(alone(overnight, 40)), /^━━ 実行/)!
+  expect(divider).toMatch(/ 10\/26 23:00 \+1140分 ━━$/)
+  expect(cols(divider)).toBe(40)
 })
