@@ -110,6 +110,18 @@ class CollectTest(unittest.TestCase):
         self.assertEqual([r["body"] for r in rounds[0]["findings"][0]["replies"]],
                          [f"返信 {n}" for n in range(2, cpf.REPLY_LIMIT + 2)])
 
+    def test_keeps_only_replies_that_count_as_handling(self):
+        reviews = [
+            line_comment(10, "2026-10-31T00:59:00Z", "pr9-1-1", 0),
+            reply(20, "2026-10-31T01:00:00Z", 10, "この PR では直しません"),
+        ]
+        outsider = {"login": "someone", "type": "User"}
+        reviews += [reply(21 + n, f"2026-10-31T01:0{n + 1}:00Z", 10, f"外の返信 {n}", user=outsider, association="NONE")
+                    for n in range(cpf.REPLY_LIMIT)]
+        reviews.append(reply(30, "2026-10-31T01:09:00Z", 10, "協力者の返信", association="COLLABORATOR"))
+        rounds = cpf.collect([result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, "x"))], reviews)
+        self.assertEqual([r["body"] for r in rounds[0]["findings"][0]["replies"]], ["この PR では直しません", "協力者の返信"])
+
     def test_clips_long_text(self):
         long = "あ" * (cpf.TEXT_LIMIT + 10)
         rounds = cpf.collect([result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, long))], [])
