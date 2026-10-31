@@ -188,7 +188,7 @@ export function board(input: BoardInput): View {
     title: titleOf(input),
     bar: track === undefined ? null : barOf(track),
     list: track === undefined ? null : listOf(track, activity, now),
-    divider: track === undefined ? null : { started: hhmm(track.startedAt), elapsed: minutes(track.startedAt, now) },
+    divider: track === undefined ? null : { started: when(track.startedAt, now), elapsed: minutes(track.startedAt, now) },
     board: boardOf(activity),
     legend: LEGEND,
     footer: { others: others.length, cancelled: others.filter(one => one.cancelled !== null).length, decisions: track?.decisions.length ?? 0 },
