@@ -53,6 +53,17 @@ test('a resumed start reopens a done card and its next end closes it, while a pl
   expect(fold([end, start]).agents[A1]?.run.state).toBe('done')
 })
 
+test('a live start of a launch the rebuild already replayed as done makes it run, in either order, and its live end still closes it', () => {
+  const replayedStart: ActivityEvent = { ...start, at: null, origin: 'replayed' }
+  const replayedEnd: ActivityEvent = { ...end, at: null, durationMs: null, reason: 'unknown', answer: '' }
+  const rebuiltFirst = fold([replayedStart, replayedEnd, start])
+  expect(rebuiltFirst.agents[A1]).toMatchObject({ run: { state: 'running' }, startedAt: NOW + 1000, origin: 'live' })
+  expect(fold([start, replayedStart, replayedEnd]).agents[A1]?.run).toEqual({ state: 'running' })
+  expect(fold([end], rebuiltFirst).agents[A1]?.run).toMatchObject({ state: 'done', report: '埋めた' })
+  // A live end stored before that live start is this run's, so the card stays done.
+  expect(fold([replayedStart, replayedEnd, end, start]).agents[A1]?.run).toMatchObject({ state: 'done', report: '埋めた' })
+})
+
 test('a resumed run takes its own call\'s toolUseId, description, brief, model and effort and ends with its own report, wherever its request lands', () => {
   const first = fold([request, start, end])
   const orders = [[request2, resumed, end2], [resumed, request2, end2], [resumed, end2, request2]]

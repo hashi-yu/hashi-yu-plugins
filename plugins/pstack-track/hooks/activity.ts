@@ -154,6 +154,8 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       // A spawn and a turn's end are recorded apart, so a resumed run's own end can land first. A done run that ended
       // at or after this start is this one's.
       const endedSince = was.run.state === 'done' && was.run.endedAt !== null && ev.at !== null && was.run.endedAt >= ev.at
+      // A rebuild can read a launch still in flight and replay it as done with no time; its live start says it runs.
+      const replayedOnly = ev.origin === 'live' && was.origin === 'replayed' && was.run.state === 'done' && was.run.endedAt === null
       // A resume is the agent's latest run, so its call's values come first; a replayed one never outranks a live card.
       const rerun = ev.resumed && (ev.origin === 'live' || was.origin === 'replayed')
       const [first, second] = rerun ? [fresh, was] : [was, fresh]
@@ -175,7 +177,7 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         briefChars: first.brief === '' ? second.briefChars : first.briefChars,
         background: was.background || fresh.background,
         startedAt: resumedLive ? ev.at : (was.startedAt ?? ev.at),
-        run: resumedLive && !endedSince ? RUNNING : was.run,
+        run: (resumedLive || replayedOnly) && !endedSince ? RUNNING : was.run,
         origin: ev.origin === 'live' ? 'live' : was.origin,
       }
       return { ...a, pending: rest, agents: { ...a.agents, [ev.agentId]: card } }
