@@ -20,6 +20,7 @@ DECIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
 SECTION_LIMIT = 40000
 SHORT_LIMIT = 10000
 TEXT_LIMIT = 2000
+SHORT_DETAIL_LIMIT = 250
 SHORT_REPLY_LIMIT = 300
 REPLY_LIMIT = 3
 STDERR_LINES = 5
@@ -132,6 +133,7 @@ def short_records(entry: dict) -> list:
             "reviewed_commit": entry["reviewed_commit"],
             "index": finding["index"],
             "file": finding["file"],
+            "detail": clip(finding["detail"], SHORT_DETAIL_LIMIT),
             "last_reply": clip(finding["replies"][-1]["body"], SHORT_REPLY_LIMIT),
         }
         for finding in entry["findings"]

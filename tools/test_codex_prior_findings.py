@@ -62,7 +62,7 @@ def answered_rounds(count, per_round=1, detail="い" * 500):
 
 def short_record(n, k=0):
     return {"round": n, "request_id": f"pr9-{n}-1", "reviewed_commit": f"{n:040x}", "index": k, "file": f"a.ts:{k + 1}",
-            "last_reply": answer(n, k)}
+            "detail": "い" * cpf.SHORT_DETAIL_LIMIT + "…（以下略）", "last_reply": answer(n, k)}
 
 
 class CollectTest(unittest.TestCase):
@@ -186,10 +186,10 @@ class RenderTest(unittest.TestCase):
         missing = [(r["round"], f["index"]) for r in rounds for f in r["findings"] if answer(r["round"], f["index"]) not in text]
         self.assertEqual(missing, [])
 
-    def test_a_short_record_keeps_only_the_last_reply_clipped(self):
+    def test_a_short_record_clips_the_finding_and_keeps_only_the_last_reply(self):
         long = "あ" * (cpf.SHORT_REPLY_LIMIT + 10)
         issues = [
-            result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, "答えた指摘", "答えのない指摘")),
+            result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, "う" * (cpf.SHORT_DETAIL_LIMIT + 10), "答えのない指摘")),
             result_comment("2026-10-31T02:00:00Z", state("pr9-2-1", "b" * 40, "後の指摘")),
         ]
         reviews = [
@@ -200,6 +200,7 @@ class RenderTest(unittest.TestCase):
         ]
         short, kept = blocks(cpf.render(cpf.collect(issues, reviews), limit=10))
         self.assertEqual(short, [{"round": 1, "request_id": "pr9-1-1", "reviewed_commit": "a" * 40, "index": 0, "file": "a.ts:1",
+                                  "detail": "う" * cpf.SHORT_DETAIL_LIMIT + "…（以下略）",
                                   "last_reply": "あ" * cpf.SHORT_REPLY_LIMIT + "…（以下略）"}])
         self.assertEqual([r["round"] for r in kept], [2])
 
