@@ -346,16 +346,88 @@ export function began(e: Pick<TurnStartInput, 'agentId'>, at: Ms): readonly Acti
   return e.agentId === undefined ? [{ kind: 'main.turn', at, working: true }] : []
 }
 
-/** The seat runner's argv as external-seats.md writes it. The regex is the whole contract with that plugin. */
-export const SEAT_ARGV = /seat_runner\.py\s+(write|readonly)\s+((opencode|pi|cursor):\S+)\s+(\S+)\s+(\S+)\s+(\S+)/
+/**
+ * A command's simple commands, each as the words a POSIX shell splits it into: quotes removed, `\` escapes applied, a
+ * redirection dropped with its file descriptor and target, and the list cut at each ; & | ( ) and newline outside
+ * quotes, so && and || cut it too. Nothing is expanded.
+ */
+function shellWords(command: string): string[][] {
+  const commands: string[][] = []
+  let words: string[] = []
+  let word: string | null = null
+  /** The next word is a redirection's target, not an argument. */
+  let target = false
+  const endWord = () => {
+    if (word !== null && target) target = false
+    else if (word !== null) words.push(word)
+    word = null
+  }
+  const endCommand = () => {
+    endWord()
+    target = false
+    if (words.length > 0) commands.push(words)
+    words = []
+  }
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (ch === "'") {
+      const close = command.indexOf("'", i + 1)
+      const to = close < 0 ? command.length : close
+      word = (word ?? '') + command.slice(i + 1, to)
+      i = to
+    } else if (ch === '"') {
+      let text = ''
+      for (i++; i < command.length && command[i] !== '"'; i++) {
+        const next = command[i + 1] ?? ''
+        if (command[i] === '\\' && next !== '' && '"\\$`\n'.includes(next)) {
+          if (next !== '\n') text += next
+          i++
+        } else text += command[i]
+      }
+      word = (word ?? '') + text
+    } else if (ch === '\\') {
+      const next = command[i + 1] ?? ''
+      if (next !== '\n') word = (word ?? '') + next
+      i++
+    } else if (ch === ' ' || ch === '\t') endWord()
+    else if (';&|()\n'.includes(ch)) endCommand()
+    else if (ch === '<' || ch === '>') {
+      if (word !== null && /^\d+$/.test(word)) word = null
+      else endWord()
+      if ('<>&|'.includes(command[i + 1] ?? ' ')) i++
+      target = true
+    } else word = (word ?? '') + ch
+  }
+  endCommand()
+  return commands
+}
+
+export type SeatArgv = Pick<Seat, 'mode' | 'entry' | 'runner' | 'model' | 'promptFile' | 'effort'> & { workdir: string }
+
+const SEAT_ENTRY = /^(opencode|pi|cursor):(.+)$/
+
+/**
+ * The seat runner's launch in a Bash command, read off its shell words: `seat_runner.py <write|readonly> <entry>
+ * <workdir> <prompt-file> <effort>` as external-seats.md writes it, the runner at any path, effort '' when the
+ * launch leaves it out. The whole contract with that plugin.
+ */
+export function seatArgv(command: string): SeatArgv | undefined {
+  for (const words of shellWords(command)) {
+    const at = words.findIndex(word => word.split('/').pop() === 'seat_runner.py')
+    if (at < 0) continue
+    const [mode, entry = '', workdir, promptFile, effort = ''] = words.slice(at + 1)
+    const runner = SEAT_ENTRY.exec(entry)
+    if ((mode !== 'write' && mode !== 'readonly') || runner === null || workdir === undefined || promptFile === undefined) continue
+    return { mode, entry, runner: runner[1] as Seat['runner'], model: runner[2] ?? '', workdir, promptFile, effort }
+  }
+  return undefined
+}
 
 function seatLaunch(command: string, toolUseId: ToolUseId, by: ActorId, at: Ms | null, origin: Origin): ActivityEvent | undefined {
-  const m = SEAT_ARGV.exec(command)
-  if (m === null) return undefined
-  const mode = m[1] as Seat['mode']
-  const entry = m[2] ?? ''
-  const runner = m[3] as Seat['runner']
-  return { kind: 'seat.started', toolUseId, at, parent: by, mode, entry, runner, model: entry.slice(runner.length + 1), effort: m[6] ?? '', promptFile: m[5] ?? '', origin }
+  const argv = seatArgv(command)
+  if (argv === undefined) return undefined
+  const { workdir: _workdir, ...seat } = argv
+  return { kind: 'seat.started', toolUseId, at, parent: by, ...seat, origin }
 }
 
 function summaryOf(e: ToolCallInput): string {
@@ -423,7 +495,7 @@ function bashFacts(command: string, result: unknown, toolUseId: ToolUseId, by: A
   const stdout = typeof result.stdout === 'string' ? result.stdout : ''
   if (git?.commit !== undefined) out.push({ kind: 'commit.seen', toolUseId, at, by, sha: git.commit.sha.slice(0, 7), branch: git.commit.branch ?? null, subject: commitSubject(command, stdout) })
   if (git?.pr !== undefined) out.push({ kind: 'pr.seen', toolUseId, at, by, number: git.pr.number, url: git.pr.url ?? null, action: git.pr.action })
-  if (typeof result.backgroundTaskId === 'string' && SEAT_ARGV.test(command)) out.push({ kind: 'seat.task', toolUseId, backgroundTaskId: result.backgroundTaskId })
+  if (typeof result.backgroundTaskId === 'string' && seatArgv(command) !== undefined) out.push({ kind: 'seat.task', toolUseId, backgroundTaskId: result.backgroundTaskId })
   return out
 }
 
