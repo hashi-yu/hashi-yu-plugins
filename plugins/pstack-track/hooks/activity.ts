@@ -92,11 +92,13 @@ const appendUnique = (list: string[], item: string | null, cap: number) =>
  *
  * The join rules it keeps:
  * - agent.requested and agent.started converge in either order. A start with no pending entry makes the card with
- *   effort null; a request that finds its card patches effort and brief into it.
+ *   effort null; a request that finds its card by its toolUseId patches its effort and fills its brief.
  * - agent.ended before its start makes a stub card, which the start then fills; a later start that is not a resume
- *   never reopens a done card. A resumed start reopens it, and the next end closes it.
- * - A replayed event (at null) creates an absent card or fills a null field. It never overwrites a time, a run or an
- *   effort that a live event set, because the rebuild may land after the first live turn began recording.
+ *   never reopens a done card. A resumed start reopens it with its own toolUseId, description, brief, model and
+ *   effort wherever they are not empty, and the next end closes it with its report.
+ * - A replayed event (at null) creates an absent card or fills an empty field, and on a replayed card a replayed
+ *   resume and its end replace the run before them. It never overwrites a time, a run or an effort that a live event
+ *   set, because the rebuild may land after the first live turn began recording.
  * - seats.snapshot closes every running seat whose backgroundTaskId (or command) is absent, unless the seat started
  *   after the snapshot was taken.
  */
@@ -112,7 +114,10 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       const card = cardWithTool(a.agents, ev.toolUseId)
       if (card !== undefined) {
         const brief = card.brief === '' ? clipped(ev.prompt, CAP.brief) : { text: card.brief, count: card.briefChars }
-        const patched: AgentCard = { ...card, effort: card.effort ?? ev.effort, brief: brief.text, briefChars: brief.count }
+        // The request names the card's current call, so its effort replaces a resumed card's last one; a replayed
+        // request only fills a live card's.
+        const effort = ev.at === null && card.origin === 'live' ? (card.effort ?? ev.effort) : (ev.effort ?? card.effort)
+        const patched: AgentCard = { ...card, effort, brief: brief.text, briefChars: brief.count }
         return { ...a, agents: { ...a.agents, [card.id]: patched } }
       }
       const { kind: _kind, toolUseId, ...pending } = ev
@@ -141,17 +146,19 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       }
       if (was === undefined) return { ...a, pending: rest, agents: capAgents({ ...a.agents, [ev.agentId]: fresh }) }
       const reopened = ev.resumed && ev.origin === 'live'
+      // A resume is the agent's latest run, so its call's values come first; a replayed one never outranks a live card.
+      const [first, second] = ev.resumed && (ev.origin === 'live' || was.origin === 'replayed') ? [fresh, was] : [was, fresh]
       const card: AgentCard = {
         ...was,
-        toolUseId: was.toolUseId ?? fresh.toolUseId,
+        toolUseId: first.toolUseId ?? second.toolUseId,
         parent: was.type === '?' ? fresh.parent : was.parent,
         type: was.type === '?' ? fresh.type : was.type,
         name: was.name ?? fresh.name,
-        model: was.model === '' ? fresh.model : was.model,
-        effort: was.effort ?? fresh.effort,
-        description: was.description === '' ? fresh.description : was.description,
-        brief: was.brief === '' ? fresh.brief : was.brief,
-        briefChars: was.brief === '' ? fresh.briefChars : was.briefChars,
+        model: first.model === '' ? second.model : first.model,
+        effort: first.effort ?? second.effort,
+        description: first.description === '' ? second.description : first.description,
+        brief: first.brief === '' ? second.brief : first.brief,
+        briefChars: first.brief === '' ? second.briefChars : first.briefChars,
         background: was.background || fresh.background,
         startedAt: reopened ? ev.at : (was.startedAt ?? ev.at),
         run: reopened ? RUNNING : was.run,
@@ -161,8 +168,9 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
     }
     case 'agent.ended': {
       const known = a.agents[ev.agentId]
-      // The transcript also holds this process's own launches, so a replayed end must not close a live card.
-      if (known !== undefined && ev.at === null && (known.origin === 'live' || known.run.state === 'done')) return a
+      // The transcript also holds this process's own launches, so a replayed end must not close a live card or replace
+      // a live end. A replayed end after a replayed end is the later run's, since the transcript is in time order.
+      if (known !== undefined && ev.at === null && (known.origin === 'live' || (known.run.state === 'done' && known.run.endedAt !== null))) return a
       const was = known ?? { ...stubCard(ev.agentId), origin: ev.at === null ? ('replayed' as const) : ('live' as const) }
       const report = clipped(ev.answer, CAP.report)
       const run: Done = { state: 'done', endedAt: ev.at, durationMs: ev.durationMs, reason: ev.reason, report: report.text, reportChars: report.count }
@@ -443,11 +451,12 @@ const str = (value: unknown) => (typeof value === 'string' ? value : '')
  * The main transcript's rows, and each agent's rows when the session still answers for it, folded into the events
  * the live hooks emit, all with at null and origin 'replayed'. What comes back: every Agent use (description, prompt,
  * subagent_type, effort from the input; agentId, resolvedModel, agentType, report and duration from a completed
- * result), commits and PRs from gitOperation, skills, and seat launches. What does not: any time, and a child's own
- * results, which the session does not store.
+ * result; a later use of the same agentId as its resume), commits and PRs from gitOperation, skills, and seat
+ * launches. What does not: any time, and a child's own results, which the session does not store.
  */
 export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: Ms): readonly ActivityEvent[] {
   const out: ActivityEvent[] = []
+  const launched = new Set<string>()
   const walk = (list: readonly SessionMessage[], by: ActorId) => {
     for (const row of list) {
       for (const use of row.toolUses) {
@@ -470,9 +479,10 @@ export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: 
             description: str(input.description),
             prompt: str(input.prompt),
             background: result.status === 'async_launched',
-            resumed: false,
+            resumed: launched.has(use.agentId),
             origin: 'replayed',
           })
+          launched.add(use.agentId)
           const content = Array.isArray(result.content) ? result.content : []
           const answer = content.map(block => (isRecord(block) ? str(block.text) : '')).join('\n')
           const completed = result.status === 'completed'

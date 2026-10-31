@@ -49,6 +49,53 @@ test('a resumed start reopens a done card and its next end closes it, while a pl
   expect(fold([end, start]).agents[A1]?.run.state).toBe('done')
 })
 
+test('a resumed run takes its own call\'s toolUseId, description, brief, model and effort and ends with its own report, wherever its request lands', () => {
+  const request2: ActivityEvent = { ...request, toolUseId: TU2, at: NOW + 119_000, effort: 'high', description: '表を直す', prompt: 'Fix the table' }
+  const resumed: ActivityEvent = { ...start, toolUseId: TU2, at: NOW + 120_000, model: 'claude-sonnet-4-5', description: '表を直す', prompt: 'Fix the table', resumed: true }
+  const end2: ActivityEvent = { ...end, at: NOW + 180_000, answer: '直した' }
+  const first = fold([request, start, end])
+  const orders = [[request2, resumed, end2], [resumed, request2, end2], [resumed, end2, request2]]
+  const again = fold(orders[0]!, first)
+  expect(again.agents[A1]).toMatchObject({ toolUseId: TU2, description: '表を直す', brief: 'Fix the table', model: 'claude-sonnet-4-5', effort: 'high', type: 'pstack:poteto-agent', startedAt: NOW + 120_000, run: { state: 'done', report: '直した' } })
+  expect(again.pending).toEqual({})
+  for (const order of orders) expect(fold(order, first)).toEqual(again)
+  // A resume that brings no words of its own keeps the ones of the run before it.
+  const bare: ActivityEvent = { ...start, toolUseId: TU2, at: NOW + 120_000, description: '', prompt: '', resumed: true }
+  expect(fold([bare], first).agents[A1]).toMatchObject({ toolUseId: TU2, description: '表を埋める', brief: 'Read the skill', model: 'claude-opus-4-1', effort: 'xhigh', run: { state: 'running' } })
+})
+
+test('a replayed transcript where one agent ran twice shows the second run\'s call and report, and no report when the second run left none', () => {
+  const agent = (id: string, agentId: string, input: Record<string, unknown>, result: Record<string, unknown>) => ({ tool_use_id: id, tool: 'Agent', input: { subagent_type: 'pstack:poteto-agent', ...input }, agentId, result: { agentId, agentType: 'pstack:poteto-agent', ...result } })
+  const answered = (text: string, model: string) => ({ status: 'completed', resolvedModel: model, content: [{ type: 'text', text }], totalDurationMs: 1000 })
+  const rows: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [
+        agent('tu1', 'a1', { description: '表を埋める', prompt: 'p1', effort: 'high' }, answered('埋めた', 'claude-opus-4-1')),
+        agent('tu2', 'a2', { description: '裏で調べる', prompt: 'q1' }, answered('調べた', 'claude-haiku-4-5')),
+        agent('tu3', 'a1', { description: '表を直す', prompt: 'p2', effort: 'xhigh' }, answered('直した', 'claude-sonnet-4-5')),
+        agent('tu4', 'a2', { description: 'もう一度調べる', prompt: 'q2' }, { status: 'async_launched' }),
+      ],
+    },
+  ]
+  const activity = fold(replay(rows, {}, NOW))
+  expect(activity.agents[A1]).toMatchObject({ toolUseId: 'tu3', description: '表を直す', brief: 'p2', model: 'claude-sonnet-4-5', effort: 'xhigh', origin: 'replayed', run: { state: 'done', reason: 'answer', report: '直した' } })
+  expect(activity.agents['a2' as AgentId]).toMatchObject({ toolUseId: 'tu4', description: 'もう一度調べる', brief: 'q2', run: { state: 'done', reason: 'unknown', report: '' } })
+  expect(activity.pending).toEqual({})
+})
+
+test('a live card keeps its call and its end when the transcript replays another run of it after', () => {
+  const live = fold([request, start, end])
+  const replayedResume: ActivityEvent = { ...start, toolUseId: TU2, at: null, description: '別の説明', prompt: '別の指示', model: 'claude-haiku-4-5', resumed: true, origin: 'replayed' }
+  const replayedEnd: ActivityEvent = { ...end, at: null, durationMs: null, answer: '別の報告' }
+  expect(fold([replayedResume, replayedEnd], live)).toEqual(live)
+  // A replayed card closed by a live end keeps that end too.
+  const replayedStart: ActivityEvent = { ...start, at: null, origin: 'replayed' }
+  const closedLive = fold([replayedStart, end])
+  expect(fold([replayedEnd], closedLive)).toEqual(closedLive)
+})
+
 test('a replayed card fills what the transcript holds but never overwrites what a live event set', () => {
   const replayedStart: ActivityEvent = { ...start, at: null, origin: 'replayed', model: 'claude-opus-4-1' }
   const replayedEnd: ActivityEvent = { ...end, at: null, durationMs: null, reason: 'unknown', answer: '' }
