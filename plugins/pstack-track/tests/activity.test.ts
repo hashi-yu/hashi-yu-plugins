@@ -117,6 +117,28 @@ test('a write counts once its result says the file changed, and live and replaye
   expect(replayed.agents[A1]?.written).toEqual(live.agents[A1]?.written)
 })
 
+test('a rebuild counts a write only when a stored result shows it, and marks a replayed agent whose writes it could not confirm, never a live one', () => {
+  const agent = (id: string): SessionMessage['toolUses'][number] => ({ tool_use_id: `t-${id}`, tool: 'Agent', input: { description: id, prompt: 'p', subagent_type: 'Explore' }, agentId: id, result: { status: 'completed', agentId: id, content: [] } })
+  const rows: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [
+        agent('a1'), agent('a2'), agent('a3'), agent('a4'),
+        { tool_use_id: 'w1', tool: 'Write', input: { file_path: '/p/main.md', content: 'x' }, result: { type: 'create', filePath: '/p/main.md' } },
+        { tool_use_id: 'w2', tool: 'Edit', input: { file_path: '/p/in-flight.ts', old_string: 'a', new_string: 'b' } },
+      ],
+    },
+  ]
+  // a1 wrote with no stored result, a2 was read and wrote nothing, a3 was refused, a4 was never read.
+  const nested = { a1: [{ role: 'assistant' as const, text: '', toolUses: [{ tool_use_id: 'w3', tool: 'Write', input: { file_path: '/p/child.ts', content: 'x' } }] }], a2: [], a3: 'denied' as const }
+  const activity = fold(replay(rows, nested, NOW))
+  expect(activity.main.written).toEqual(['/p/main.md'])
+  expect(['a1', 'a2', 'a3', 'a4'].map(id => [id, activity.agents[id as AgentId]?.written, activity.agents[id as AgentId]?.unseenWrites])).toEqual([['a1', [], true], ['a2', [], false], ['a3', [], true], ['a4', [], true]])
+  const live = fold([start])
+  expect(fold([{ kind: 'writes.unseen', by: A1 }], live)).toEqual(live)
+})
+
 test('a replayed transcript brings back the files main and an agent wrote, once each and with no time, and leaves their calls alone', () => {
   const write = (id: string, tool: string, input: Record<string, unknown>, isError?: true) => ({ tool_use_id: id, tool, input, result: {}, ...(isError ? { isError } : {}) })
   const rows: SessionMessage[] = [

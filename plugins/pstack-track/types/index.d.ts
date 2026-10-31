@@ -66,6 +66,9 @@ export type AgentCard = {
   run: Running | Done
   lastCall: { at: Ms; text: string } | null
   written: string[]
+  /** The rebuild could not confirm every write: a write call whose result the transcript did not store, or a
+   *  transcript it could not read. written then holds only the confirmed ones. Never set on a live card. */
+  unseenWrites: boolean
   origin: Origin
 }
 

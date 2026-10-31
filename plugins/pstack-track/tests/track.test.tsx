@@ -486,6 +486,28 @@ test('after claude --continue a chain of launches longer than the limit is read 
   expect(transcripts).toEqual(Array.from({ length: NESTED_LIMIT }, (_, i) => id(i)))
 })
 
+test('after claude --continue an agent whose writes left no stored result reads 取れない in its detail, while a live agent that wrote nothing reads なし', async ($, on) => {
+  const rows = [said(launch('t1', 'r1', 'past', '前の仕事'))]
+  const nested: Record<string, SessionMessage[]> = { r1: [said({ tool_use_id: 'w1', tool: 'Edit', input: { file_path: '/proj/a.ts', old_string: 'a', new_string: 'b' } })] }
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, { rows, nested })
+  await openTrack($)
+  await clock.settle()
+  await launchAgent($)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'agent:r1@board' })
+  expect(await row(ui, /^▸ 書いたファイル/)).toBe('▸ 書いたファイル 取れない · commit 0')
+  await ui.press({ key: 'agent:r1/files' })
+  let lines = await screen(ui)
+  expect(lines[lines.indexOf('│ 書いたファイル') + 1]).toBe('│ 取れない  書き込みの結果を確かめられない (記録から)')
+  await ui.press({ key: 'agent:a1@board' })
+  expect(await row(ui, /^▸ 書いたファイル/)).toBe('▸ 書いたファイル 0 · commit 0')
+  await ui.press({ key: 'agent:a1/files' })
+  lines = await screen(ui)
+  expect(lines[lines.indexOf('│ 書いたファイル') + 1]).toBe('│ なし')
+  await ui.unmount()
+})
+
 test('a stopped record alone is shown struck with ✕ on its open tasks, and beside an active one it moves to ほかのタスク, on terminal and desktop', async ($, on) => {
   world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
   await openTrack($)

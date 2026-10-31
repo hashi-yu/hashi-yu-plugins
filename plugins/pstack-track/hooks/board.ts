@@ -696,7 +696,7 @@ function details(input: BoardInput): Registry {
     reg.rebuilt = w => [
       L([R('復元', 'bold'), R('  claude --continue のあと、transcript から組み立て直した', 'dim')]),
       ...foldLines(`起動 ${rebuilt.agents} · commit と PR ${replayedCommits} · skill ${activity.skills.filter(use => use.at === null).length}`, w, 'text', '取れたもの    '),
-      ...foldLines(`開始と終了の時刻 (時刻 不明と出る)${rebuilt.nestedDenied > 0 ? ` · 子エージェントの transcript ${rebuilt.nestedDenied} 件` : ''} · 子エージェントの commit`, w, 'faint', '取れないもの  '),
+      ...foldLines(`開始と終了の時刻 (時刻 不明と出る)${rebuilt.nestedDenied > 0 ? ` · 子エージェントの transcript ${rebuilt.nestedDenied} 件` : ''} · 子エージェントの commit · 子エージェントの書いたファイル`, w, 'faint', '取れないもの  '),
     ]
   }
   return reg
@@ -723,7 +723,7 @@ function agentBlocks(reg: Registry, card: AgentCard, activity: Activity, now: Ms
     run.state === 'done' && run.report !== ''
       ? L([R('報告 ', 'dim'), F(run.report.replace(/\s+/g, ' '), 'text')], `${key}/report`)
       : L([R('報告 ', 'dim'), R(running ? 'まだない (動いている)' : '記録にない', 'faint')], `${key}/report`),
-    L([R(`▸ 書いたファイル ${card.written.length} · commit ${commits.length}`, 'press')], `${key}/files`),
+    L([R(`▸ 書いたファイル ${card.unseenWrites ? (card.written.length > 0 ? `${card.written.length} (ほかは取れない)` : '取れない') : card.written.length} · commit ${commits.length}`, 'press')], `${key}/files`),
   ]
   reg[`${key}/brief`] = w => [
     L([R('指示の全文', 'bold'), R(`  ${card.briefChars} 字${card.briefChars > CAP.brief ? ` (先頭 ${CAP.brief} 字)` : ''}`, 'faint')]),
@@ -735,7 +735,8 @@ function agentBlocks(reg: Registry, card: AgentCard, activity: Activity, now: Ms
       : [L([R(running ? '報告はまだない (動いている)' : '報告は記録にない', 'faint')])]
   reg[`${key}/files`] = w => [
     L([R('書いたファイル', 'bold')]),
-    ...(card.written.length > 0 ? card.written.flatMap(path => foldLines(path, w, 'dim', '· ')) : [L([R('なし', 'faint')])]),
+    ...card.written.flatMap(path => foldLines(path, w, 'dim', '· ')),
+    ...(card.unseenWrites ? [L([R(card.written.length > 0 ? 'ほかは取れない' : '取れない', 'na'), R('  書き込みの結果を確かめられない (記録から)', 'faint')])] : card.written.length === 0 ? [L([R('なし', 'faint')])] : []),
     L([R('commit', 'bold')]),
     ...(commits.length > 0 ? commits.map(commit => L([R(`${commit.sha} `, 'text'), F(commit.subject ?? '', 'dim')])) : [L([R('なし', 'faint')])]),
   ]

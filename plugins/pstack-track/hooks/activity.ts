@@ -49,6 +49,8 @@ export type ActivityEvent =
   | { kind: 'call.seen'; toolUseId: ToolUseId; at: Ms; by: ActorId; tool: string; text: string }
   /** A file a Write, Edit or NotebookEdit changed, from its result: the path alone, since a transcript holds no time. */
   | { kind: 'write.seen'; by: ActorId; path: string }
+  /** A replayed agent whose writes could not all be confirmed. */
+  | { kind: 'writes.unseen'; by: AgentId }
   | { kind: 'commit.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; sha: string; branch: string | null; subject: string | null }
   | { kind: 'pr.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; number: number; url: string | null; action: PrAction }
   | { kind: 'skill.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; skill: string; args: string | null }
@@ -80,6 +82,7 @@ const stubCard = (id: AgentId): AgentCard => ({
   run: RUNNING,
   lastCall: null,
   written: [],
+  unseenWrites: false,
   origin: 'live',
 })
 
@@ -205,6 +208,11 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       if (card === undefined) return a
       const lastCall = card.lastCall === null || card.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : card.lastCall
       return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall } } }
+    }
+    case 'writes.unseen': {
+      const card = a.agents[ev.by]
+      // A live card saw every write's result, so only a replayed one can miss some.
+      return card === undefined || card.origin === 'live' || card.unseenWrites ? a : { ...a, agents: { ...a.agents, [ev.by]: { ...card, unseenWrites: true } } }
     }
     case 'write.seen': {
       if (ev.by === 'main') return { ...a, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
@@ -560,7 +568,8 @@ const str = (value: unknown) => (typeof value === 'string' ? value : '')
  * the live hooks emit, all with at null and origin 'replayed'. What comes back: every Agent use (description, prompt,
  * subagent_type, effort from the input; agentId, resolvedModel, agentType, report and duration from a completed
  * result; a later use of the same agentId as its resume), commits and PRs from gitOperation, skills, seat launches,
- * and the files each one wrote. What does not: any time, and a child's own results, which the session does not store.
+ * and the files a stored result shows were written. What does not: any time, and a child's own results, which the
+ * session does not store, so a child's writes come back as unseen (writes.unseen) rather than as none.
  */
 export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: Ms): readonly ActivityEvent[] {
   const out: ActivityEvent[] = []
@@ -602,9 +611,12 @@ export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: 
           if (use.isError !== true) out.push(...bashFacts(command, use.result, id, by, null))
         } else if (use.tool === 'Skill') {
           out.push({ kind: 'skill.seen', toolUseId: id, at: null, by, skill: str(input.skill), args: str(input.args) || null })
-        } else if (use.isError !== true && !unwritten(use.result)) {
+        } else {
           const path = use.tool === 'Write' || use.tool === 'Edit' ? str(input.file_path) : use.tool === 'NotebookEdit' ? str(input.notebook_path) : ''
-          if (path !== '') out.push({ kind: 'write.seen', by, path })
+          if (path === '' || use.isError === true || unwritten(use.result)) continue
+          // Only a stored record shows the file changed. A call with none (a subagent's) may have failed or been refused.
+          if (isRecord(use.result)) out.push({ kind: 'write.seen', by, path })
+          else if (by !== 'main') out.push({ kind: 'writes.unseen', by })
         }
       }
     }
@@ -619,7 +631,8 @@ export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: 
     walked.add(ev.agentId)
     const list = nested[ev.agentId]
     if (list === 'denied') denied += 1
-    else if (list !== undefined) walk(list, ev.agentId)
+    if (list === undefined || list === 'denied') out.push({ kind: 'writes.unseen', by: ev.agentId })
+    else walk(list, ev.agentId)
   }
   return [...out, { kind: 'rebuilt', at, rows: rows.length, agents: launched.size, nestedDenied: denied }]
 }
