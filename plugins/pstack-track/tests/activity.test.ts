@@ -141,6 +141,15 @@ test('an agent\'s replayed rows land after the rows that started it, whatever or
   expect(activity.rebuilt).toMatchObject({ agents: 2, nestedDenied: 0 })
 })
 
+test('a live resume whose call names no effort keeps the default when the rebuild replays an earlier call of the agent, in any order', () => {
+  const liveRequest: ActivityEvent = { ...request2, effort: null }
+  const past: ActivityEvent[] = [{ ...request, at: null }, { ...start, at: null, origin: 'replayed' }, { ...end, at: null, durationMs: null }]
+  for (const order of [[liveRequest, resumed, ...past], [...past, liveRequest, resumed], [resumed, ...past, liveRequest]])
+    expect(fold(order).agents[A1]?.effort, order.map(ev => `${ev.kind}${'at' in ev && ev.at === null ? ' (replayed)' : ''}`).join(', ')).toBeNull()
+  // The replay still fills the effort of a live card whose own call's request never arrived.
+  expect(fold([start, ...past]).agents[A1]?.effort).toBe('xhigh')
+})
+
 test('a replayed transcript where one agent ran twice shows the second run\'s call and report, and no report when the second run left none', () => {
   const agent = (id: string, agentId: string, input: Record<string, unknown>, result: Record<string, unknown>) => ({ tool_use_id: id, tool: 'Agent', input: { subagent_type: 'pstack:poteto-agent', ...input }, agentId, result: { agentId, agentType: 'pstack:poteto-agent', ...result } })
   const answered = (text: string, model: string) => ({ status: 'completed', resolvedModel: model, content: [{ type: 'text', text }], totalDurationMs: 1000 })

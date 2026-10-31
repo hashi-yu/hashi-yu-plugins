@@ -102,7 +102,8 @@ const appendUnique = (list: string[], item: string | null, cap: number) =>
  *   start's time is that run's own, landed first, so the start leaves it done.
  * - A replayed event (at null) creates an absent card or fills an empty field, and on a replayed card a replayed
  *   resume and its end replace the run before them. It never overwrites a time, a run or an effort that a live event
- *   set, because the rebuild may land after the first live turn began recording.
+ *   set, because the rebuild may land after the first live turn began recording, and it fills a live card's effort
+ *   only from that card's own call.
  * - seats.snapshot closes every running seat whose backgroundTaskId (or command) is absent, unless the seat started
  *   after the snapshot was taken.
  */
@@ -164,7 +165,11 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         name: was.name ?? fresh.name,
         model: first.model === '' ? second.model : first.model,
         // A resume's request says its effort, none included; a resume with no request (a message) keeps the last run's.
-        effort: rerun && pending !== undefined ? pending.effort : (first.effort ?? second.effort),
+        // A replayed start of another call leaves a live card's effort alone: null there is its call's 既定, not unknown.
+        effort:
+          rerun && pending !== undefined ? pending.effort
+          : ev.origin === 'replayed' && was.origin === 'live' && ev.toolUseId !== was.toolUseId ? was.effort
+          : (first.effort ?? second.effort),
         description: first.description === '' ? second.description : first.description,
         brief: first.brief === '' ? second.brief : first.brief,
         briefChars: first.brief === '' ? second.briefChars : first.briefChars,
