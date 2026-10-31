@@ -245,11 +245,12 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
 
   /** ⏸ あなたの番 is the ⏸ bars and the words over the amber badge; ▶ otherwise. */
   const title = (t: Title) =>
-    row([
-      t.waiting ? over(badge('あなたの番'), row([img(LOUD.bars), text('あなたの番', { color: 'inverseText', weight: 'semibold' })])) : img(ICON['▶']),
-      ...(t.mark === null ? [] : [img(ICON[t.mark === 'done' ? '✔' : '✕'])]),
-      t.key === null ? text(t.text, { dimColor: true }) : cut(button('task@title', 'task', t.text, { wrap: 'truncate-end', weight: 'semibold' })),
-    ])
+    t.key === null
+      ? row([text(t.text, { dimColor: true })])
+      : row([
+          t.status === 'waiting' ? over(badge('あなたの番'), row([img(LOUD.bars), text('あなたの番', { color: 'inverseText', weight: 'semibold' })])) : img(ICON['▶']),
+          cut(button('task@title', 'task', t.text, { wrap: 'truncate-end', weight: 'semibold' })),
+        ])
 
   /** The playbook, then one column per step: its strip over its name, both as wide as the name and centred. A column
    *  grows by its name's cell count, so the steps keep the spacing the terminal gives them. A narrow pane takes room

@@ -31,14 +31,10 @@ const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
 /** Not cancelled, and a step or a task still open. */
 export const isActive = (track: Track) => track.cancelled === null && (cursorOf(track) >= 0 || tasksOf(track).some(task => !task.done))
 
+/** The record the board draws: the newest active one. None when no record is active, so a finished or stopped task
+ *  never reads as the one in progress. */
 export function focusOf(all: Track[]): Track | undefined {
   return all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
-}
-
-/** The record the board draws: the newest active one, else the newest of all, so a finished or stopped task still
- *  shows what it did until the next one starts. */
-export function shownOf(all: Track[]): Track | undefined {
-  return focusOf(all) ?? [...all].sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
 }
 
 const KNOWN = new Map(Object.keys(WORKFLOWS).map(name => [name.toLowerCase(), name]))

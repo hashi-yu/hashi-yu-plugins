@@ -1,6 +1,6 @@
 # Write the pstack todo record so /track can draw it
 
-The pstack-track plugin adds `/track`, a pane that draws the pstack todo checklist at `.audit/<task-slug>.todo.md`. Follow this format only when this session keeps that checklist, or when the owner runs `/pstack:arena`, `/pstack:architect`, or `/pstack:swarm` directly (see "Keep a record when the owner runs a skill directly"). The pane focuses on the most recently changed record that has no `中止:` line and still has an unticked step or an open task. When no record is in that state, it draws the most recently changed record and marks it finished or stopped.
+The pstack-track plugin adds `/track`, a pane that draws the pstack todo checklist at `.audit/<task-slug>.todo.md`. Follow this format only when this session keeps that checklist, or when the owner runs `/pstack:arena`, `/pstack:architect`, or `/pstack:swarm` directly (see "Keep a record when the owner runs a skill directly"). The pane focuses on the most recently changed record that has no `中止:` line and still has an unticked step or an open task. When no record is in that state, the pane says no task is in progress and lists the finished and stopped records under `▸ ほかのタスク`.
 
 ## Write the heading and header lines
 
