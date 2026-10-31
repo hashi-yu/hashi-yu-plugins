@@ -20,6 +20,7 @@ DECIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
 SECTION_LIMIT = 40000
 TEXT_LIMIT = 2000
 REPLY_LIMIT = 3
+STDERR_LINES = 5
 NONE_TEXT = "前の回の指摘はありません。"
 
 REVIEW_RE = re.compile(r"<!-- codex-review:v1 ([A-Za-z0-9+/=]+) -->")
@@ -145,7 +146,10 @@ def gh_list(path: str) -> list:
             check=True, capture_output=True, text=True,
         ).stdout
         pages = json.loads(out)
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+    except subprocess.CalledProcessError as error:
+        said = error.stderr.strip().splitlines()[-STDERR_LINES:]
+        raise PriorFindingsError("\n".join([f"cannot read {path}: gh exited with status {error.returncode}", *said])) from error
+    except (OSError, ValueError) as error:
         raise PriorFindingsError(f"cannot read {path}: {error}") from error
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         raise PriorFindingsError(f"{path}: expected pages of comment lists")
