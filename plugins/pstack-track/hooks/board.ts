@@ -583,21 +583,28 @@ const aboutLines = (track: Track, w: number): Line[] => [
   ...(track.cancelled !== null ? foldLines(track.cancelled, w, 'cancel', '中止 ') : []),
 ]
 
-/** A record of ほかのタスク opened in place: what it is about, its decisions, its steps on one line, and its latest
- *  round's tasks. */
+/** A record of ほかのタスク opened in place, all of it, since it is the one place left to read a finished or stopped
+ *  record: what it is about, its decisions, its steps and their notes, and every round with its tasks and their notes. */
 function recordLines(track: Track, w: number, now: Ms): Line[] {
   const latest = latestRound(track)
   const states = taskStates(track)
+  const taskLines = (round: Round, task: Task, i: number): Line[] => {
+    const state: TaskState = round === latest ? states[i]! : task.done ? 'done' : track.cancelled !== null ? 'cancelled' : 'plan'
+    const [glyph, style] = TASK_MARK[state]
+    return [L([R(`${glyph} `, style), ...(task.ask ? [R('あなた ', 'label')] : []), F(task.text, state === 'cancelled' ? 'cancel' : 'dim')]), ...foldLines(task.note, w, 'faint', '  メモ ')]
+  }
   return [
     L([R('記録 ', 'dim'), R(`.audit/${track.file}`, 'dim'), R(`  ${ago(track.mtimeMs, now)}に更新`, 'faint')]),
     ...aboutLines(track, w),
     ...foldLines(track.decisions.join(' · '), w, 'text', '決めたこと '),
     ...foldLines(track.steps.map((step, i) => `${STEP_GLYPH[step.state][0]}${stepInfo(track.workflow, i).short}`).join(' '), w, 'dim', '段 '),
-    L([R(`第 ${latest.n} 回のやること ${latest.tasks.filter(task => task.done).length}/${latest.tasks.length}`, 'dim')]),
-    ...latest.tasks.map((task, i) => {
-      const [glyph, style] = TASK_MARK[states[i]!]
-      return L([R(`${glyph} `, style), ...(task.ask ? [R('あなた ', 'label')] : []), F(task.text, states[i] === 'cancelled' ? 'cancel' : 'dim')])
-    }),
+    ...track.steps.flatMap((step, i) => foldLines(step.note, w, 'faint', `  ${i + 1} ${stepInfo(track.workflow, i).short} `)),
+    ...track.rounds.flatMap(round => [
+      L([R(`第 ${round.n} 回 `, 'dim'), R(when(round.at, now), 'faint'), R(`  やること ${round.tasks.filter(task => task.done).length}/${round.tasks.length}`, 'dim')]),
+      ...foldLines(round.request, w, 'text', '依頼 '),
+      ...foldLines(round.purpose, w, 'text', '目的 '),
+      ...round.tasks.flatMap((task, i) => taskLines(round, task, i)),
+    ]),
   ]
 }
 
