@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import { EMPTY, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started } from './activity'
+import { EMPTY, NESTED_LIMIT, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started } from './activity'
 import type { ActivityEvent, NestedRows } from './activity'
 import type { Activity, ToolUseId } from '../types'
 
@@ -17,9 +17,6 @@ const activityAtom = atom({ plugin: 'pstack-track', key: 'activity' } as const, 
 export function readActivity($: EngineInterface): Promise<Activity> {
   return read($, activityAtom)
 }
-
-/** How many agents' transcripts a rebuild asks the session for, newest first. */
-const NESTED_LIMIT = 50
 
 /** Folds events into the atom. Never rejects: a collector must not fail the hook it runs in. */
 export function record($: EngineInterface, events: readonly ActivityEvent[]): Promise<void> {
@@ -117,9 +114,17 @@ export function ensureRebuilt($: EngineInterface): void {
 async function rebuild($: EngineInterface): Promise<void> {
   const rows = await $.session.messages()
   const nested: NestedRows = {}
-  for (const id of agentIdsIn(rows).slice(-NESTED_LIMIT)) {
+  // Breadth first from main's launches, newest first at each level, so an agent's own launches are read too. Each
+  // agent is read once, though a resume names it again.
+  const queue = agentIdsIn(rows).reverse()
+  const asked = new Set<string>()
+  for (let i = 0; i < queue.length && asked.size < NESTED_LIMIT; i++) {
+    const id = queue[i]!
+    if (asked.has(id)) continue
+    asked.add(id)
     const got = await $.session.messages({ agentId: id }).catch(() => ({ deny: 'failed' }))
     nested[id] = Array.isArray(got) ? got : 'denied'
+    if (Array.isArray(got)) queue.push(...agentIdsIn(got).reverse())
   }
   await record($, replay(rows, nested, await $.clock.now()))
 }

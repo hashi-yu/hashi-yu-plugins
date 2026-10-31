@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, Mounted } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
+import { NESTED_LIMIT } from '../hooks/activity'
 import { CSS, est } from '../hooks/art'
 import { LEGEND } from '../hooks/board'
 import { cols } from '../hooks/cells'
@@ -90,13 +91,18 @@ type World = { rows?: SessionMessage[]; nested?: Record<string, SessionMessage[]
 function world(on: On, records: Record<string, string>, { rows = [], nested = {}, bash, files = {} }: World = {}) {
   const status: (string | undefined)[] = []
   const closes: string[] = []
+  /** The agents whose rows session.messages was asked for, in asking order. */
+  const transcripts: string[] = []
   const reads = { audit: 0 }
   const clock = mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.root', () => ({ value: ROOT }))
-  on('session.messages', (_, e) => ({ value: e.agentId === undefined ? rows : (nested[e.agentId] ?? { deny: 'not kept' }) }))
+  on('session.messages', (_, e) => {
+    if (e.agentId !== undefined) transcripts.push(e.agentId)
+    return { value: e.agentId === undefined ? rows : (nested[e.agentId] ?? { deny: 'not kept' }) }
+  })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('classic.Stop', () => ({}))
@@ -128,7 +134,7 @@ function world(on: On, records: Record<string, string>, { rows = [], nested = {}
     closes.push(e.id)
     return { value: undefined }
   })
-  return { status, closes, reads, clock }
+  return { status, closes, transcripts, reads, clock }
 }
 
 async function openTrack($: Engine) {
@@ -400,6 +406,55 @@ test('after claude --continue an agent\'s detail lists the files its transcript 
   await ui.press({ key: 'agent:r1/files' })
   expect((await screen(ui)).filter(line => line.startsWith('│ · '))).toEqual(['│ · /proj/hooks/board.ts', '│ · /proj/README.md'])
   await ui.unmount()
+})
+
+/** An assistant row of these tool uses; an Agent use that ran to completion starts the agent agentId. */
+const said = (...toolUses: SessionMessage['toolUses']): SessionMessage => ({ role: 'assistant', text: '', toolUses })
+const launch = (id: string, agentId: string, name: string, description: string) => ({ tool_use_id: id, tool: 'Agent', input: { description, prompt: 'p', subagent_type: 'pstack:poteto-agent', name }, agentId, result: { status: 'completed', agentId, content: [{ type: 'text', text: '終えた' }] } })
+
+test('after claude --continue a launch three deep comes back whole: the third agent\'s card and the second one\'s skill, commit and seat, with each transcript read once', async ($, on) => {
+  const rows = [said(launch('t1', 'ra', 'alpha', 'A の仕事'), launch('t2', 'ra', 'alpha', 'A をもう一度'))]
+  const nested: Record<string, SessionMessage[]> = {
+    ra: [said(launch('t3', 'rb', 'bravo', 'B の仕事'))],
+    rb: [
+      said(
+        launch('t4', 'rc', 'charlie', 'C の仕事'),
+        { tool_use_id: 't5', tool: 'Skill', input: { skill: 'pstack:unslop' } },
+        { tool_use_id: 't6', tool: 'Bash', input: { command: 'git commit -m "表を足す"' }, result: { stdout: '[main 1a2b3c4] 表を足す', stderr: '', interrupted: false, gitOperation: { commit: { sha: '1a2b3c4d', kind: 'committed' } } } },
+        { tool_use_id: 't7', tool: 'Bash', input: { command: 'python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt high' }, result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-1' } },
+      ),
+    ],
+    rc: [],
+  }
+  const { clock, transcripts } = world(on, { 'f.todo.md': FEATURE }, { rows, nested })
+  await openTrack($)
+  await clock.settle()
+  expect(transcripts).toEqual(['ra', 'rb', 'rc'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, / alpha /)).toMatch(/^ alpha  \? A をもう一度 +│/)
+  expect(await row(ui, / bravo /)).toMatch(/^└ bravo  \? ◇1 B の仕事 +│/)
+  expect(await row(ui, / charlie /)).toMatch(/^└ charlie  \? C の仕事 +│/)
+  expect(await row(ui, /^ ◆/)).toMatch(/^ ◆1 ●1 +│/)
+  await ui.press({ key: 'changes@count' })
+  expect(await row(ui, /commit 1a2b3c4/)).toBe('時刻 不明 commit 1a2b3c4 bravo 表を足す')
+  await ui.press({ key: 'activity@count' })
+  expect(await row(ui, /^skill /)).toBe('skill  unslop (bravo)')
+  await ui.press({ key: 'seats:rb@board' })
+  expect(await row(ui, /^外部席/)).toBe('外部席 1 席  起動したもの: bravo')
+  await ui.press({ key: 'rebuilt@head' })
+  expect(await row(ui, /^取れたもの/)).toMatch(/^取れたもの +起動 3 · /)
+  await ui.unmount()
+})
+
+test('after claude --continue a chain of launches longer than the limit is read only up to it, nearest main first', async ($, on) => {
+  const n = NESTED_LIMIT + 10
+  const id = (i: number) => `c${i}`
+  const rows = [said(launch('t0', id(0), 'c', '0 段目'))]
+  const nested = Object.fromEntries(Array.from({ length: n }, (_, i) => [id(i), [said(launch(`t${i + 1}`, id(i + 1), 'c', `${i + 1} 段目`))]]))
+  const { clock, transcripts } = world(on, { 'f.todo.md': FEATURE }, { rows, nested })
+  await openTrack($)
+  await clock.settle()
+  expect(transcripts).toEqual(Array.from({ length: NESTED_LIMIT }, (_, i) => id(i)))
 })
 
 test('a stopped record alone is shown struck with ✕ on its open tasks, and beside an active one it moves to ほかのタスク, on terminal and desktop', async ($, on) => {

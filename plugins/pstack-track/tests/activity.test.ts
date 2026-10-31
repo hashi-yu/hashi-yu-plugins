@@ -107,6 +107,17 @@ test('a replayed transcript brings back the files main and an agent wrote, once 
   expect(fold([later], activity).agents[A1]).toMatchObject({ lastCall: { at: NOW + 5000, text: 'Write /p/new.ts' }, written: ['/p/board.ts', '/p/n.ipynb', '/p/new.ts'] })
 })
 
+test('an agent\'s replayed rows land after the rows that started it, whatever order the nested map lists them in', () => {
+  const launch = (id: string, agentId: string): SessionMessage => ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool: 'Agent', input: { description: agentId, prompt: 'p', subagent_type: 'Explore' }, agentId, result: { status: 'completed', agentId, content: [] } }] })
+  const wrote: SessionMessage = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w1', tool: 'Write', input: { file_path: '/p/deep.ts', content: 'x' }, result: {} }] }
+  // An integer-like key is listed first, so the grandchild '7' comes before its parent 'b9' here.
+  const nested = { b9: [launch('t2', '7')], '7': [wrote] }
+  expect(Object.keys(nested)).toEqual(['7', 'b9'])
+  const activity = fold(replay([launch('t1', 'b9')], nested, NOW))
+  expect(activity.agents['7' as AgentId]).toMatchObject({ parent: 'b9', written: ['/p/deep.ts'] })
+  expect(activity.rebuilt).toMatchObject({ agents: 2, nestedDenied: 0 })
+})
+
 test('a replayed transcript where one agent ran twice shows the second run\'s call and report, and no report when the second run left none', () => {
   const agent = (id: string, agentId: string, input: Record<string, unknown>, result: Record<string, unknown>) => ({ tool_use_id: id, tool: 'Agent', input: { subagent_type: 'pstack:poteto-agent', ...input }, agentId, result: { agentId, agentType: 'pstack:poteto-agent', ...result } })
   const answered = (text: string, model: string) => ({ status: 'completed', resolvedModel: model, content: [{ type: 'text', text }], totalDurationMs: 1000 })

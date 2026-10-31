@@ -531,6 +531,9 @@ export function seatsFromSnapshot(tasks: readonly { id: string; type: string; co
 
 export type NestedRows = Record<string, readonly SessionMessage[] | 'denied'>
 
+/** How many agents' transcripts a rebuild reads in all, the ones nearer main first. */
+export const NESTED_LIMIT = 50
+
 const str = (value: unknown) => (typeof value === 'string' ? value : '')
 
 /**
@@ -589,12 +592,17 @@ export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: 
   }
   walk(rows, 'main')
   let denied = 0
-  for (const [agentId, list] of Object.entries(nested)) {
+  // Each agent's rows after the rows that started it, so its card is there for what it did; out grows as they go.
+  const walked = new Set<string>()
+  for (let i = 0; i < out.length; i++) {
+    const ev = out[i]!
+    if (ev.kind !== 'agent.started' || walked.has(ev.agentId)) continue
+    walked.add(ev.agentId)
+    const list = nested[ev.agentId]
     if (list === 'denied') denied += 1
-    else walk(list, agentId as AgentId)
+    else if (list !== undefined) walk(list, ev.agentId)
   }
-  const agents = out.filter(ev => ev.kind === 'agent.started').length
-  return [...out, { kind: 'rebuilt', at, rows: rows.length, agents, nestedDenied: denied }]
+  return [...out, { kind: 'rebuilt', at, rows: rows.length, agents: launched.size, nestedDenied: denied }]
 }
 
 /** The agentIds of the Agent uses in these rows, oldest first, for the shell to fetch nested transcripts by. */
