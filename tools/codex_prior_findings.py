@@ -18,8 +18,12 @@ EXIT_ERROR = 2
 BOT = "github-actions[bot]"
 DECIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
 SECTION_LIMIT = 40000
+SHORT_LIMIT = 10000
 TEXT_LIMIT = 2000
+SHORT_DETAIL_LIMIT = 250
+SHORT_REPLY_LIMIT = 300
 REPLY_LIMIT = 3
+STDERR_LINES = 5
 NONE_TEXT = "前の回の指摘はありません。"
 
 REVIEW_RE = re.compile(r"<!-- codex-review:v1 ([A-Za-z0-9+/=]+) -->")
@@ -35,8 +39,8 @@ def by_bot(comment: dict) -> bool:
     return user.get("login") == BOT and user.get("type") == "Bot"
 
 
-def clip(text: str) -> str:
-    return text if len(text) <= TEXT_LIMIT else text[:TEXT_LIMIT] + "…（以下略）"
+def clip(text: str, limit: int = TEXT_LIMIT) -> str:
+    return text if len(text) <= limit else text[:limit] + "…（以下略）"
 
 
 def decode_state(body: str) -> dict | None:
@@ -121,20 +125,43 @@ def collect(issue_comments: list, review_comments: list) -> list:
     return [{"round": number, **entry} for number, entry in enumerate(rounds.values(), 1)]
 
 
-def render(rounds: list, limit: int = SECTION_LIMIT) -> str:
+def short_records(entry: dict) -> list:
+    return [
+        {
+            "round": entry["round"],
+            "request_id": entry["request_id"],
+            "reviewed_commit": entry["reviewed_commit"],
+            "index": finding["index"],
+            "file": finding["file"],
+            "detail": clip(finding["detail"], SHORT_DETAIL_LIMIT),
+            "last_reply": clip(finding["replies"][-1]["body"], SHORT_REPLY_LIMIT),
+        }
+        for finding in entry["findings"]
+        if finding["replies"]
+    ]
+
+
+def dump(value: list) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def render(rounds: list, limit: int = SECTION_LIMIT, short_limit: int = SHORT_LIMIT) -> str:
     if not rounds:
         return NONE_TEXT + "\n"
-    kept = list(rounds)
-    while True:
-        text = json.dumps(kept, ensure_ascii=False, indent=2)
-        if len(text) <= limit or len(kept) == 1:
-            break
-        kept.pop(0)
+    kept, short, dropped = list(rounds), [], 0
+    while len(kept) > 1 and len(dump(kept)) > limit:
+        short += short_records(kept.pop(0))
+        while len(dump(short)) > short_limit:
+            short.pop(0)
+            dropped += 1
     lines = []
-    dropped = len(rounds) - len(kept)
-    if dropped:
-        lines += [f"長さの上限（{limit:,} 文字）を超えるので、古い {dropped} 回分を省きました。", ""]
-    lines += ["```json", text, "```"]
+    shortened = len(rounds) - len(kept)
+    if shortened:
+        lines.append(f"長さの上限（{limit:,} 文字）を超えるので、古い {shortened} 回分は、返信のある指摘だけを短い記録にしました。")
+        if dropped:
+            lines.append(f"短い記録も上限（{short_limit:,} 文字）を超えるので、古い {dropped} 件を省きました。")
+        lines += ["", "```json", dump(short), "```", ""]
+    lines += ["```json", dump(kept), "```"]
     return "\n".join(lines) + "\n"
 
 
@@ -145,7 +172,10 @@ def gh_list(path: str) -> list:
             check=True, capture_output=True, text=True,
         ).stdout
         pages = json.loads(out)
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+    except subprocess.CalledProcessError as error:
+        said = error.stderr.strip().splitlines()[-STDERR_LINES:]
+        raise PriorFindingsError("\n".join([f"cannot read {path}: gh exited with status {error.returncode}", *said])) from error
+    except (OSError, ValueError) as error:
         raise PriorFindingsError(f"cannot read {path}: {error}") from error
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         raise PriorFindingsError(f"{path}: expected pages of comment lists")
