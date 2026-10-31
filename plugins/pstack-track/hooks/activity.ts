@@ -92,10 +92,11 @@ const appendUnique = (list: string[], item: string | null, cap: number) =>
  *
  * The join rules it keeps:
  * - agent.requested and agent.started converge in either order. A start with no pending entry makes the card with
- *   effort null; a request that finds its card by its toolUseId patches its effort and fills its brief.
+ *   effort null; a request that finds its card by its toolUseId sets its effort, none included, and fills its brief.
  * - agent.ended before its start makes a stub card, which the start then fills; a later start that is not a resume
- *   never reopens a done card. A resumed start reopens it with its own toolUseId, description, brief, model and
- *   effort wherever they are not empty, and the next end closes it with its report. An end at or after the resumed
+ *   never reopens a done card. A resumed start reopens it with its own toolUseId, description, brief and model
+ *   wherever they are not empty, and its request's effort, none included (with no request, the last run's); the next
+ *   end closes it with its report. An end at or after the resumed
  *   start's time is that run's own, landed first, so the start leaves it done.
  * - A replayed event (at null) creates an absent card or fills an empty field, and on a replayed card a replayed
  *   resume and its end replace the run before them. It never overwrites a time, a run or an effort that a live event
@@ -115,9 +116,9 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       const card = cardWithTool(a.agents, ev.toolUseId)
       if (card !== undefined) {
         const brief = card.brief === '' ? clipped(ev.prompt, CAP.brief) : { text: card.brief, count: card.briefChars }
-        // The request names the card's current call, so its effort replaces a resumed card's last one; a replayed
-        // request only fills a live card's.
-        const effort = ev.at === null && card.origin === 'live' ? (card.effort ?? ev.effort) : (ev.effort ?? card.effort)
+        // The request names the card's current call, so its effort, none included, is this run's and replaces a resumed
+        // card's last one; a replayed request only fills a live card's.
+        const effort = ev.at === null && card.origin === 'live' ? (card.effort ?? ev.effort) : ev.effort
         const patched: AgentCard = { ...card, effort, brief: brief.text, briefChars: brief.count }
         return { ...a, agents: { ...a.agents, [card.id]: patched } }
       }
@@ -151,7 +152,8 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       // at or after this start is this one's.
       const endedSince = was.run.state === 'done' && was.run.endedAt !== null && ev.at !== null && was.run.endedAt >= ev.at
       // A resume is the agent's latest run, so its call's values come first; a replayed one never outranks a live card.
-      const [first, second] = ev.resumed && (ev.origin === 'live' || was.origin === 'replayed') ? [fresh, was] : [was, fresh]
+      const rerun = ev.resumed && (ev.origin === 'live' || was.origin === 'replayed')
+      const [first, second] = rerun ? [fresh, was] : [was, fresh]
       const card: AgentCard = {
         ...was,
         toolUseId: first.toolUseId ?? second.toolUseId,
@@ -159,7 +161,8 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         type: was.type === '?' ? fresh.type : was.type,
         name: was.name ?? fresh.name,
         model: first.model === '' ? second.model : first.model,
-        effort: first.effort ?? second.effort,
+        // A resume's request says its effort, none included; a resume with no request (a message) keeps the last run's.
+        effort: rerun && pending !== undefined ? pending.effort : (first.effort ?? second.effort),
         description: first.description === '' ? second.description : first.description,
         brief: first.brief === '' ? second.brief : first.brief,
         briefChars: first.brief === '' ? second.briefChars : first.briefChars,

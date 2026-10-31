@@ -75,6 +75,14 @@ test('a resumed run whose end is stored before its start stays done with that en
   for (const order of permutations([request2, resumed, end2])) expect(fold(order, first)).toEqual(inOrder)
 })
 
+test('a resume whose call names no effort reads as the default, wherever its request lands, while a resume with no request keeps the last effort', () => {
+  const first = fold([request, start, end])
+  expect(first.agents[A1]?.effort).toBe('xhigh')
+  const noEffort: ActivityEvent = { ...request2, effort: null }
+  for (const order of permutations([noEffort, resumed, end2])) expect(fold(order, first).agents[A1]?.effort, order.map(ev => ev.kind).join(' ')).toBeNull()
+  expect(fold([resumed, end2], first).agents[A1]?.effort).toBe('xhigh')
+})
+
 test('a replayed transcript where one agent ran twice shows the second run\'s call and report, and no report when the second run left none', () => {
   const agent = (id: string, agentId: string, input: Record<string, unknown>, result: Record<string, unknown>) => ({ tool_use_id: id, tool: 'Agent', input: { subagent_type: 'pstack:poteto-agent', ...input }, agentId, result: { agentId, agentType: 'pstack:poteto-agent', ...result } })
   const answered = (text: string, model: string) => ({ status: 'completed', resolvedModel: model, content: [{ type: 'text', text }], totalDurationMs: 1000 })
