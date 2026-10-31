@@ -175,7 +175,8 @@ RUNNERS = {
 def kill_group(proc):
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    # macOS answers EPERM, not ESRCH, when every process left in the group is a zombie.
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -214,8 +215,14 @@ def run(seat, scratch):
     try:
         final_text, errors = read_output(proc.stdout, seat)
         returncode = proc.wait()
+    except OSError as err:
+        print(f"seat_runner.py: {name}: cannot write its event log: {err}", file=sys.stderr)
+        return 1
     finally:
         timer.cancel()
+        if proc.returncode is None:
+            kill_group(proc)
+            proc.wait()
 
     if timed_out.is_set():
         print(f"seat_runner.py: {name} exceeded {seat.timeout:g}s; killed its process group", file=sys.stderr)
