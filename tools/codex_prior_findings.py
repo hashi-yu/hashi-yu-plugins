@@ -16,6 +16,7 @@ from pathlib import Path
 EXIT_ERROR = 2
 
 BOT = "github-actions[bot]"
+DECIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
 SECTION_LIMIT = 40000
 TEXT_LIMIT = 2000
 REPLY_LIMIT = 3
@@ -106,7 +107,7 @@ def collect(issue_comments: list, review_comments: list) -> list:
 
     for comment in sorted(review_comments, key=lambda c: c["created_at"]):
         finding = threads.get(comment.get("in_reply_to_id"))
-        if finding is None:
+        if finding is None or comment.get("author_association") not in DECIDERS:
             continue
         finding["replies"].append({
             "author": (comment.get("user") or {}).get("login", ""),

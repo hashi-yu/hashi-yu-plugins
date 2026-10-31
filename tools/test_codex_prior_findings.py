@@ -80,7 +80,7 @@ class CollectTest(unittest.TestCase):
     def test_a_reply_never_counts_as_a_finding(self):
         reviews = [
             line_comment(10, "2026-10-31T00:59:00Z", "pr9-1-1", 0),
-            {**line_comment(13, "2026-10-31T01:00:00Z", "pr9-1-1", 1), "in_reply_to_id": 10},
+            {**line_comment(13, "2026-10-31T01:00:00Z", "pr9-1-1", 1, user=OWNER), "in_reply_to_id": 10, "author_association": "OWNER"},
         ]
         rounds = cpf.collect([result_comment("2026-10-31T01:00:00Z", state("pr9-1-1", "a" * 40, "x"))], reviews)
         self.assertEqual([f["index"] for f in rounds[0]["findings"]], [0])
