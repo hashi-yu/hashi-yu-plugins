@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,6 +203,12 @@ class UpstreamCheckTest(unittest.TestCase):
                 self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
                 self.assertIn("判定: 要確認（履歴外の基点）", md)
                 self.assertIn(f"基点 `{BASE[:7]}` は `main` の履歴にありません（status: {status}）", md)
+        report = uc.unrelated_report(CONFIG, "acbfadf", HEAD, ALL_ROLES)
+        md = uc.render_markdown(report)
+        self.assertEqual(uc.classify(report), uc.Result.SIGNAL)
+        self.assertIn("判定: 要確認（履歴外の基点）", md)
+        self.assertIn(f"基点 `acbfadf` と `main` の先頭 `{HEAD[:7]}` には共通の祖先がありません。", md)
+        self.assertNotIn("新しいコミット 0 件", md)
 
     def test_roles_do_not_matter_without_new_commits(self):
         report, _ = render(compare_payload([], commits=[], status="identical"), uc.check_roles(None, CONFIG))
@@ -285,6 +292,38 @@ class AdvanceReviewedTest(unittest.TestCase):
         self.assertEqual(self.config.read_text(encoding="utf-8"), marked)
         self.assertEqual(os.stat(self.config).st_mtime_ns, mtime)
         self.assertEqual(sorted(p.name for p in self.config.parent.iterdir()), ["upstream-watch.json"])
+
+    def run_main_against_gh(self, compare_stderr, *flags):
+        def run(command, **kwargs):
+            endpoint = command[2]
+            if endpoint == "repos/owner/upstream/commits/main":
+                return subprocess.CompletedProcess(command, 0, json.dumps({"sha": HEAD}), "")
+            if endpoint == f"repos/owner/upstream/compare/{BASE}...{HEAD}":
+                return subprocess.CompletedProcess(command, 1, "", compare_stderr)
+            if endpoint == f"repos/owner/upstream/contents/plugins/pstack/models.json?ref={HEAD}":
+                contents = roles_contents("arena runners", "interrogate reviewers")
+                return subprocess.CompletedProcess(command, 0, json.dumps(contents), "")
+            raise AssertionError(f"unexpected endpoint {endpoint}")
+
+        stdout = io.StringIO()
+        with mock.patch.object(uc.subprocess, "run", run), contextlib.redirect_stdout(
+            stdout
+        ), contextlib.redirect_stderr(io.StringIO()):
+            return uc.main(["--config", str(self.config), *flags]), stdout.getvalue()
+
+    def test_no_common_ancestor_is_a_signal_that_keeps_the_base(self):
+        stderr = f"gh: No common ancestor between {BASE} and {HEAD}. (HTTP 404)\n"
+        result, md = self.run_main_against_gh(stderr, "--advance-if-quiet")
+        self.assertEqual(result, uc.Result.SIGNAL)
+        self.assertIn("判定: 要確認（履歴外の基点）", md)
+        self.assertIn("すべてのロールが上流にあります。", section(md, "依存の破損（ロール）"))
+        self.assertEqual(self.config.read_text(encoding="utf-8"), self.original)
+
+    def test_a_base_unknown_upstream_is_still_an_error(self):
+        result, md = self.run_main_against_gh("gh: Not Found (HTTP 404)\n", "--advance-if-quiet")
+        self.assertEqual(result, uc.EXIT_ERROR)
+        self.assertEqual(md, "")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), self.original)
 
     def test_the_two_flags_cannot_be_combined(self):
         with self.assertRaises(SystemExit):
