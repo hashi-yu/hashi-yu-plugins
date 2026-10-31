@@ -159,6 +159,17 @@ test('with records but none in progress, the title says 何もない with no あ
   expect(lines.at(-1)).toMatch(/^▸ ほかのタスク 2 \(中止 1\)  ▸ 決めたこと 0  ▸ 記号 +\[閉じる\]$/)
 })
 
+test('in a 40-column pane a record ほかのタスク opens reads whole: a long title, path and task fold instead of being cut', () => {
+  const long = 'ペインの幅を超える長いやることの本文で、終わりに結果と条件を書いておく (結果: 通った)'
+  const title = 'とても長い題名の記録で、ほかのタスクの行では途中で切れてしまうもの'
+  const stopped = parse('a-long-record-file-name.todo.md', STOPPED_TWO_ROUNDS.replace('# 作業の見える化 /track の試作', `# ${title}`).replace('- [ ] Operator: 詳しい表示を見て判断する', `- [ ] Operator: ${long}`), NOW - 60_000)
+  const frame = board({ ...input(SCENES[0]!, 40), others: [stopped], open: { frame: 'history', inner: ['history/a-long-record-file-name.todo.md'] } })
+  const lines = text(frame)
+  expect(lines.filter(one => cols(one) > 40)).toEqual([])
+  const read = lines.filter(one => one.startsWith('│ ')).map(one => one.slice(2).trim()).join('')
+  for (const whole of [title, '.audit/a-long-record-file-name.todo.md', long]) expect(read.replace(/\s+/g, ''), whole).toContain(whole.replace(/\s+/g, ''))
+})
+
 test('an active record another session wrote shows under the title with how many there are and its minutes since it changed, and a press lists each one', () => {
   const scene = SCENES.find(one => one.name === 'another session')!
   const lines = text(board(input(scene, 80)))
