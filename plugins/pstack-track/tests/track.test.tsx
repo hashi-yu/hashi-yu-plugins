@@ -46,11 +46,11 @@ const isImage = (node: unknown) => (node as Drawn | null)?.type === 'Svg'
 /** An absolute kid laid over an image before it: the words over a shape, or a press target over it. */
 const overlayOf = (kids: unknown[]) => kids.find((kid, i) => isAbsolute(kid) && kids.slice(0, i).some(isImage))
 /** The lines a tree reads as. An image reads as its alt, the words it stands for. A shape with words laid over it
- *  reads as those words, and one with a Button that shows nothing laid over it (its words are in the image) reads as
- *  the shape. A column Box stacks its kids' lines; anything else sets its kids side by side and joins their i-th
+ *  reads as those words, and one with a Button of blank braille cells laid over it (its words are in the image) reads
+ *  as the shape. A column Box stacks its kids' lines; anything else sets its kids side by side and joins their i-th
  *  lines, so a row of column Boxes (a table) reads row by row. A kid with no line adds '' to each. */
 function unwrappedLines(node: unknown): string[] {
-  if (typeof node === 'string') return [node.replaceAll('\u200B', '')]
+  if (typeof node === 'string') return [node.replaceAll('\u2800', '')]
   if (node === null || typeof node !== 'object') return []
   const { type, props = {}, children = [] } = (Array.isArray(node) ? { type: 'Array', children: node } : node) as Drawn
   if (type === 'Svg') return [String(props.alt)]
@@ -338,10 +338,12 @@ test('after claude --continue the transcript\'s agents sit in 済み marked 復�
     expect(await row(ui, /main/)).toMatch(terminal ? /^ main +│ なし +$/ : /^mainなし$/)
     expect(await row(ui, /poteto +opus|potetoopus/)).toMatch(terminal ? /^ poteto  opus 前の仕事 +│ +$/ : /^potetoopus前の仕事$/)
     expect(await row(ui, /^ ?◆/)).toMatch(terminal ? /^ ◆1 +│/ : /^◆1$/)
-    // 復元 is drawn in its outlined image, under a Button that shows nothing and is named 復元.
+    // 復元 is drawn in its outlined image, under a Button that shows nothing: its label, its words unless given one,
+    // is blank cells.
     if (!terminal) {
       const rebuilt = walk(await ui.drawn()).find(one => one.type === 'Button' && one.props.key === 'rebuilt@head')
-      expect([rebuilt?.overImage, rebuilt?.props.label, rebuilt?.text]).toEqual([true, '復元', ''])
+      expect([rebuilt?.overImage, rebuilt?.text]).toEqual([true, ''])
+      expect(String(rebuilt?.props.label)).toMatch(/^\u2800+$/)
       expect((await images(ui)).find(one => one.props.alt === '復元')?.props.source).toContain('>復元</text>')
     }
     await ui.press({ key: terminal ? 'agent:r1@board' : 'agent:r1@desc' })
@@ -492,20 +494,24 @@ test('on desktop the pane is caption text, images and flex boxes: every fixed sh
   expect(Math.max(...svgs.filter(one => !one.afloat).map(one => Number(one.props.height)))).toBeLessThanOrEqual(18)
   expect(svgs.filter(one => Number(one.props.height) >= 3000).map(one => [one.props.alt, one.afloat])).toEqual([['│', true]])
 
-  // A chip that presses draws its words in its image. A Button holds only text, so one that shows nothing is laid
-  // over the chip in an absolute Box that stretches it over the whole chip, named for a reader by the chip's words.
+  // A chip that presses draws its words in its image, and the image's alt names it. Over the chip lies a Button with
+  // no label (a native button draws its label) and only blank braille cells for words, in an absolute Box that runs
+  // past the chip's right edge; the chip's own Box cuts it there, with the … it draws where it cuts its words.
   const elements = (row: Drawn): Drawn[] => (row.children ?? []).flat(Infinity).filter((kid): kid is Drawn => typeof kid === 'object' && kid !== null)
   const nodes = (node: Drawn): Drawn[] => [node, ...elements(node).flatMap(nodes)]
   expect(seen.filter(one => one.type === 'Button' && one.overImage).map(one => one.props.key)).toEqual(['seats:a3@board', 'activity@board'])
   const pressed = nodes(tree).filter(box => isImage(elements(box)[0]) && isAbsolute(elements(box)[1]) && elements(elements(box)[1]!).some(kid => kid.type === 'Button'))
-  expect(pressed.map(box => elements(box)[0]!.props.alt)).toEqual(['◇1', 'main'])
+  expect(pressed.map(box => [elements(box)[0]!.props.alt, elements(elements(box)[1]!)[0]!.props.key])).toEqual([['◇1', 'seats:a3@board'], ['main', 'activity@board']])
   for (const box of pressed) {
-    const [image, cover] = elements(box)
-    expect(cover!.props).toMatchObject({ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'column', alignItems: 'stretch', justifyContent: 'center' })
+    const [, cover] = elements(box)
+    expect(box.props.overflow).toBe('hidden')
+    expect(cover!.props).toMatchObject({ position: 'absolute', top: 0, left: 0, right: -4, bottom: 0, flexDirection: 'row', alignItems: 'center' })
     const [press] = elements(cover!)
-    expect(press!.props.label).toBe(image!.props.alt)
-    expect(unwrappedLines(press).join('')).toBe('')
-    expect(walk(press).filter(one => one.type === 'Text').map(one => one.props.size)).toEqual(['caption'])
+    // Given no label, a Button takes its words as one, so what the surface draws is blank cells.
+    expect(String(press!.props.label)).toMatch(/^\u2800+$/)
+    const words = elements(press!)
+    expect(words.map(one => [one.type, one.props.size])).toEqual([['Text', 'caption']])
+    expect((words[0]!.children ?? []).flat(Infinity).join('')).toMatch(/^\u2800+$/)
   }
 
   // The terminal's keys, less the bar segments, the agent chips, the playbook prefix and the legend line, which are
@@ -602,11 +608,10 @@ test('on desktop the pane is caption text, images and flex boxes: every fixed sh
   expect(Number(done[0]!.props.width)).toBeLessThan(Number(running[0]!.props.width))
   expect([runningCards, doneCards].flatMap(table => walk(elements(table)[0]).filter(one => one.type === 'Text' && one.text !== ''))).toEqual([])
   expect(elements(elements(elements(runningCards)[0]!)[2]!).map(one => [one.type, one.props.alt])).toEqual([['Svg', '└'], ['Svg', 'general']])
-  // The seats chip draws ◇ and its number in its image, and its Button is named ◇1.
+  // The seats chip draws ◇ and its number in its image.
   const seats = walk(doneCards).filter(one => one.type === 'Svg' && String(one.props.alt).startsWith('◇'))
   expect(seats.map(one => one.props.alt)).toEqual(['◇1'])
   expect(String(seats[0]!.props.source)).toContain('>1</text>')
-  expect((await ui.find({ key: 'seats:a3@board' }))?.props.label).toBe('◇1')
   // Each count is its icon against its own number's Button; ▲ after ◆ presses at changes@pr and opens the same block.
   const counts = elements(left!).at(-1)!
   expect(walk(counts).filter(one => one.type === 'Svg' || one.type === 'Button').map(one => (one.type === 'Svg' ? one.props.alt : one.props.key))).toEqual(['◆', 'changes@count', '▲', 'changes@pr'])

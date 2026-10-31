@@ -6,11 +6,11 @@
 //   strikethrough of the Texts inside it. So it lays the View out with flex boxes and counts no cells. A fixed shape
 //   (a state mark, a chip, a step's strip, a rule) is an image from art.ts, which switches its own colours with the
 //   scheme, since an image does not read the theme. A chip draws its name in the image; one that presses (main, ◇n,
-//   復元) has a Button laid over it that shows nothing and is named by the chip's words, since a Button holds only
-//   text. A shape is as wide as est() guesses its words at caption size, the one text size here. The task list and
-//   the cards of each half are tables, one column Box per column with every cell one height, so a column is as wide
-//   as its widest cell and its cells line up across rows with no width measured. A long text is cut with … by its
-//   Box instead of pushing the row wider.
+//   復元) has a Button laid over it that shows nothing, since a Button holds only text. A shape is as wide as est()
+//   guesses its words at caption size, the one text size here. The task list and the cards of each half are tables,
+//   one column Box per column with every cell one height, so a column is as wide as its widest cell and its cells
+//   line up across rows with no width measured. A long text is cut with … by its Box instead of pushing the row
+//   wider.
 
 import type { BoxProps, ButtonProps, ElementConstructor, RenderSurface, SvgProps, TextProps } from 'claude-code'
 
@@ -71,6 +71,9 @@ const CELL = 1
 
 /** The one text size on a graphical surface: every Text, inside a Button and in a block too. */
 const CAPTION = { size: 'caption' } as const
+
+/** The words of a Button laid over a chip: blank braille cells (U+2800), which draw nothing and still take a width. */
+const BLANK = '\u2800'.repeat(40)
 
 /** The styles a graphical surface keeps inside a Button: what its native button does not paint over. */
 function inButton(style: Style): TextStyle {
@@ -187,14 +190,16 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
       </Box>
     </Box>
   )
-  /** A chip that presses: its image, words and all, under a Button stretched over the whole of it. The Button shows
-   *  one zero-width character and takes the chip's words as its label, so a reader hears the name the image shows. */
+  /** A chip that presses: its image, words and all, under a Button over the whole of it; a reader hears the chip's
+   *  name from the image's alt. A native button draws its label, so this one has none, and is only as wide as its
+   *  words, so they are blank cells longer than any chip. It draws … where it cuts them, so the Box over the chip
+   *  runs past its right edge and the chip's own Box cuts the Button and its … there. */
   const pressable = (shape: Art, id: string, key: PressKey) => (
-    <Box flexShrink={0}>
+    <Box flexShrink={0} overflow="hidden">
       {img(shape)}
-      <Box position="absolute" top={0} left={0} right={0} bottom={0} flexDirection="column" alignItems="stretch" justifyContent="center">
-        <Button key={id} plain label={shape.alt} onPress={pressFor(key)}>
-          <Text {...CAPTION}>{'\u200B'}</Text>
+      <Box position="absolute" top={0} left={0} right={-4} bottom={0} flexDirection="row" alignItems="center">
+        <Button key={id} plain onPress={pressFor(key)}>
+          <Text {...CAPTION}>{BLANK}</Text>
         </Button>
       </Box>
     </Box>
