@@ -583,13 +583,15 @@ const aboutLines = (track: Track, w: number): Line[] => [
   ...(track.cancelled !== null ? foldLines(track.cancelled, w, 'cancel', '中止 ') : []),
 ]
 
-/** A record of ほかのタスク opened in place: what it is about, its steps on one line, and its latest round's tasks. */
+/** A record of ほかのタスク opened in place: what it is about, its decisions, its steps on one line, and its latest
+ *  round's tasks. */
 function recordLines(track: Track, w: number, now: Ms): Line[] {
   const latest = latestRound(track)
   const states = taskStates(track)
   return [
     L([R('記録 ', 'dim'), R(`.audit/${track.file}`, 'dim'), R(`  ${ago(track.mtimeMs, now)}に更新`, 'faint')]),
     ...aboutLines(track, w),
+    ...foldLines(track.decisions.join(' · '), w, 'text', '決めたこと '),
     ...foldLines(track.steps.map((step, i) => `${STEP_GLYPH[step.state][0]}${stepInfo(track.workflow, i).short}`).join(' '), w, 'dim', '段 '),
     L([R(`第 ${latest.n} 回のやること ${latest.tasks.filter(task => task.done).length}/${latest.tasks.length}`, 'dim')]),
     ...latest.tasks.map((task, i) => {
