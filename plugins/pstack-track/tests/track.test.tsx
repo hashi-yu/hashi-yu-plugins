@@ -576,23 +576,34 @@ test('on desktop the pane is caption text, images and flex boxes: every fixed sh
   const textHere = (key: string) => key.endsWith('@bar') || (key.startsWith('agent:') && key.endsWith('@board')) || key === 'legend@legend'
   expect([...desktopKeys].sort()).toEqual([...terminalKeys.filter(key => !textHere(key)), 'changes@pr'].sort())
 
-  // Each step is a column of its strip over its full name, the strip saying the step's state.
+  // Each step is a column of its strip over its full name, the strip saying the step's state. A narrow pane takes
+  // room in the terminal's order: the playbook shrinks far faster than any step and is cut to nothing first, then each
+  // column shrinks to below its strip and its name, cutting the strip in its Box and the name with ….
   const rows = (tree.children ?? []) as Drawn[]
   const bar = rows[1]!
   expect(bar.props.alignItems).toBe('flex-end')
-  expect(unwrappedLines(bar.children![0]).join('')).toBe('Feature')
-  const columns = (bar.children as Drawn[]).filter(kid => kid.props.flexDirection === 'column')
+  const [prefix, ...columns] = elements(bar)
+  expect(unwrappedLines(prefix).join('')).toBe('Feature')
+  expect(prefix!.props).toMatchObject({ minWidth: 0, overflow: 'hidden' })
+  expect(walk(prefix).find(one => one.type === 'Text')?.props.wrap).toBe('truncate-end')
   expect(columns).toHaveLength(FEATURE_STEPS.length)
   columns.forEach((column, i) => {
-    const [strip, name] = column.children as Drawn[]
-    expect(column.props.flexGrow).toBe(cols(FEATURE_STEPS[i]!))
+    expect(column.props).toMatchObject({ flexDirection: 'column', alignItems: 'stretch', flexGrow: cols(FEATURE_STEPS[i]!), minWidth: 0, overflow: 'hidden' })
+    expect(Number(column.props.flexShrink)).toBeGreaterThan(0)
+    expect(Number(prefix!.props.flexShrink)).toBeGreaterThan(100 * Number(column.props.flexShrink))
+    const [band, under] = elements(column)
+    expect(band!.props).toMatchObject({ justifyContent: 'center', overflow: 'hidden' })
+    const [strip] = elements(band!)
     expect(strip!.type).toBe('Svg')
     expect(Number(strip!.props.width)).toBeGreaterThan(est(FEATURE_STEPS[i]!))
-    expect(name!.type).toBe('Button')
-    expect(name!.props.key).toBe(`step:${i + 1}@name`)
-    expect(unwrappedLines(name).join('')).toBe(FEATURE_STEPS[i])
+    expect(under!.props.justifyContent).toBe('center')
+    expect(elements(under!)[0]!.props).toMatchObject({ minWidth: 0, overflow: 'hidden' })
+    const name = walk(under).find(one => one.type === 'Button')
+    expect(name?.props.key).toBe(`step:${i + 1}@name`)
+    expect(name?.text).toBe(FEATURE_STEPS[i])
+    expect(walk(under).find(one => one.type === 'Text')?.props.wrap).toBe('truncate-end')
   })
-  expect(columns.map(column => (column.children![0] as Drawn).props.alt)).toEqual(['済み', '省いた', '済み', '済み', 'いま', 'これから', 'これから', 'これから'])
+  expect(columns.map(column => elements(elements(column)[0]!)[0]!.props.alt)).toEqual(['済み', '省いた', '済み', '済み', 'いま', 'これから', 'これから', 'これから'])
 
   // The task list and the cards of each half are tables: a column Box per column, every column holding a cell for
   // every row and every cell one height, so a column is as wide as its widest cell and its cells line up.

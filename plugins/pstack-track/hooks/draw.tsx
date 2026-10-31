@@ -251,15 +251,22 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
       t.key === null ? text(t.text, { dimColor: true }) : cut(button('task@title', 'task', t.text, { wrap: 'truncate-end', weight: 'semibold' })),
     ])
 
-  /** The playbook, then one column per step: its strip over its name, both as wide as the name. A column grows by
-   *  its name's cell count, so the steps keep the spacing the terminal gives them, and a name is never cut. */
+  /** The playbook, then one column per step: its strip over its name, both as wide as the name and centred. A column
+   *  grows by its name's cell count, so the steps keep the spacing the terminal gives them. A narrow pane takes room
+   *  in the terminal's order with nothing measured: the playbook shrinks a thousand times faster than a step, so it
+   *  is cut with … and then gone before any step gives way; then each column shrinks, cutting its strip and its
+   *  name with …. */
   const bar = (b: Bar) => (
     <Box flexDirection="row" alignItems="flex-end" gap="xs">
-      {b.playbook === '' ? [] : [text(b.playbook, STYLE.label)]}
+      {b.playbook === '' ? [] : [<Box flexShrink={1000} minWidth={0} overflow="hidden">{text(b.playbook, { ...STYLE.label, wrap: 'truncate-end' })}</Box>]}
       {b.steps.map(step => (
-        <Box flexDirection="column" alignItems="center" flexGrow={cols(step.name)} gap="xs">
-          {img(strip(step.name, step.state))}
-          {button(`${step.key}@name`, step.key, step.name, { ...(step.state === 'current' ? { weight: 'semibold' } : {}), dim: step.state === 'todo' || step.state === 'skipped' })}
+        <Box flexDirection="column" alignItems="stretch" flexGrow={cols(step.name)} flexShrink={1} minWidth={0} overflow="hidden" gap="xs">
+          <Box flexDirection="row" justifyContent="center" overflow="hidden">
+            {img(strip(step.name, step.state))}
+          </Box>
+          <Box flexDirection="row" justifyContent="center">
+            {cut(button(`${step.key}@name`, step.key, step.name, { wrap: 'truncate-end', ...(step.state === 'current' ? { weight: 'semibold' } : {}), dim: step.state === 'todo' || step.state === 'skipped' }))}
+          </Box>
         </Box>
       ))}
     </Box>
