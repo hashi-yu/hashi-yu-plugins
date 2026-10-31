@@ -203,6 +203,24 @@ class RenderTest(unittest.TestCase):
                                   "last_reply": "あ" * cpf.SHORT_REPLY_LIMIT + "…（以下略）"}])
         self.assertEqual([r["round"] for r in kept], [2])
 
+    def test_short_records_of_two_findings_with_the_same_answer_stay_apart(self):
+        first = {"request_id": "pr9-1-1", "head_sha": "a" * 40, "status": "completed", "issues": [
+            {"severity": "high", "file": "a.ts:1", "detail": "閉じるボタンが幅 40 で消えます。"},
+            {"severity": "high", "file": "a.ts:1", "detail": "再開したカードが前の報告を出します。"},
+        ]}
+        issues = [
+            result_comment("2026-10-31T01:00:00Z", first),
+            result_comment("2026-10-31T02:00:00Z", state("pr9-2-1", "b" * 40, "後の指摘")),
+        ]
+        reviews = [
+            line_comment(10, "2026-10-31T00:59:00Z", "pr9-1-1", 0),
+            line_comment(11, "2026-10-31T00:59:00Z", "pr9-1-1", 1),
+            reply(20, "2026-10-31T01:10:00Z", 10, "別 issue に回します"),
+            reply(21, "2026-10-31T01:10:00Z", 11, "別 issue に回します"),
+        ]
+        short, _ = blocks(cpf.render(cpf.collect(issues, reviews), limit=10))
+        self.assertEqual([record.get("detail") for record in short], [i["detail"] for i in first["issues"]])
+
     def test_drops_the_oldest_short_records_past_their_own_limit(self):
         newest = [short_record(4), short_record(5)]
         short_limit = len(json.dumps(newest, ensure_ascii=False, indent=2))
