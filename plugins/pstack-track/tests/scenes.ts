@@ -68,7 +68,7 @@ export const SCENES: readonly Scene[] = [
   { name: 'three rounds working', track: parse('t.todo.md', THREE_ROUNDS), others: [], activity: WORKING },
   { name: 'no rounds replayed', track: parse('n.todo.md', NO_ROUNDS), others: [], activity: REPLAYED },
   { name: 'arena', track: parse('a.todo.md', ARENA), others: [], activity: BUSY },
-  { name: 'stopped shown', track: parse('s.todo.md', STOPPED_TWO_ROUNDS), others: [], activity: IDLE_EMPTY },
+  { name: 'nothing in progress', track: undefined, others: [parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW - 60_000), parse('s.todo.md', STOPPED_TWO_ROUNDS)], activity: IDLE_EMPTY },
 ]
 
 export const input = (scene: Scene, width: number, open: Open = NO_OPEN): BoardInput => ({ track: scene.track, others: scene.others, activity: scene.activity, width, open, now: NOW, auditDir: '/proj/.audit' })

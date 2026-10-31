@@ -558,21 +558,21 @@ test('after claude --continue the past comes back even when live work is recorde
   await ui.unmount()
 })
 
-test('a stopped record alone is shown struck with ✕ on its open tasks, and beside an active one it moves to ほかのタスク, on terminal and desktop', async ($, on) => {
-  world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
+test('with only finished and stopped records the title says 何もない with no あなたの番, no step bar and no task list, and ほかのタスク opens each record, on terminal and desktop', async ($, on) => {
+  world(on, { 'done.todo.md': record('済んだ調べもの', '2026-10-27 09:00'), 'picker.todo.md': STOPPED_NO_ROUNDS })
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const terminal = surface === 'terminal'
-    expect((await screen(ui))[0]).toBe(terminal ? ' ⏸ あなたの番  ✕ 外部モデルを選択式にできるかの調査' : '⏸あなたの番✕外部モデルを選択式にできるかの調査')
-    // The terminal strikes the title through; a native button drops that, so on desktop the ✕ icon before it carries the state.
-    if (terminal) expect((await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ }))?.props.strikethrough).toBe(true)
-    else {
-      const title = (((await ui.drawn()) as unknown as Drawn).children ?? [])[0]
-      expect(walk(title).filter(one => one.type === 'Svg').map(one => one.props.alt)).toEqual(['あなたの番', '⏸', '✕'])
-      expect(await ui.find({ type: 'Text', text: /✕/ })).toBeUndefined()
-    }
-    expect(await row(ui, /各クライアント/)).toBe(terminal ? ' ✕ 各クライアントのモデル一覧を数える' : '✕各クライアントのモデル一覧を数える')
+    const lines = await screen(ui)
+    expect(lines[0]).toBe('◇ 何もない  進んでいる作業はない')
+    expect(lines.filter(line => line.includes('あなたの番'))).toEqual([])
+    for (const key of ['task@title', 'rounds@head', 'steps@tail', 'step:1@name']) expect(await ui.find({ key }), `${surface} ${key}`).toBeUndefined()
+    await ui.press({ key: 'history@foot' })
+    expect(await row(ui, /済んだ調べもの/)).toMatch(/^✓ ?09:00 ?済んだ調べもの ?調査$/)
+    await ui.press({ key: 'history/picker.todo.md' })
+    expect(await row(ui, /^│ ?中止/)).toMatch(/^│ ?中止 ?README の手順に切り替えた \(readme-setup\)$/)
+    expect(await row(ui, /各クライアント/)).toMatch(/^│ ?✕ ?各クライアントのモデル一覧を数える$/)
+    await ui.press({ key: 'history@foot' })
     await ui.unmount()
   }
 })

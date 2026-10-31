@@ -5,7 +5,7 @@ import { CLOSE, NO_OPEN, board as view, buttonKeys, footerText, frameText, paint
 import type { BoardInput, Frame } from '../hooks/board'
 import { cols } from '../hooks/cells'
 import type { Key, Open, Track } from '../types'
-import { FEATURE, FEATURE_STEPS, NOW, TWO_ROUNDS, record } from './fixtures'
+import { FEATURE, FEATURE_STEPS, NOW, STOPPED_TWO_ROUNDS, TWO_ROUNDS, record } from './fixtures'
 import { SCENES, input, parse } from './scenes'
 
 /** The terminal frame of a scene: the view painted. */
@@ -56,7 +56,7 @@ test('from 40 to 120 columns the footer ends its first line with a whole [閉じ
     }
 })
 
-test('on the closed frame each task of the latest round is drawn once, ◉ marks at most one, and あなたの番 shows exactly when nobody works', () => {
+test('on the closed frame each task of the latest round is drawn once, ◉ marks at most one, and あなたの番 shows exactly when a record is drawn and nobody works', () => {
   for (const scene of SCENES)
     for (const width of [40, 53, 80, 120]) {
       const lines = text(board(input(scene, width)))
@@ -65,12 +65,12 @@ test('on the closed frame each task of the latest round is drawn once, ◉ marks
         expect(lines.filter(one => one.includes(head)), `${scene.name} ${task.text} at ${width}`).toHaveLength(1)
       }
       expect(lines.filter(one => /^ ◉ /.test(one)).length).toBeLessThanOrEqual(1)
-      const waiting = !scene.activity.main.working && Object.values(scene.activity.agents).every(card => card.run.state === 'done')
-      expect(lines.filter(one => one.includes(' ⏸ あなたの番 ')), `${scene.name} at ${width}`).toHaveLength(waiting ? 1 : 0)
+      const waiting = scene.track !== undefined && !scene.activity.main.working && Object.values(scene.activity.agents).every(card => card.run.state === 'done')
+      expect(lines.filter(one => one.includes('あなたの番')), `${scene.name} at ${width}`).toHaveLength(waiting ? 1 : 0)
     }
 })
 
-test('the task marks read ✓ ◉ ◷ ⏸ by state, ⏸ loud only on the owner\'s turn, and ✕ in a stopped record', () => {
+test('the task marks read ✓ ◉ ◷ ⏸ by state, and ⏸ loud only on the owner\'s turn', () => {
   const three = board(input(SCENES[4]!, 80))
   expect(line(three, /押した回の/)).toBe(' ◉ 押した回のやることだけを出す')
   expect(line(three, /ほかの回の見出し/)).toBe(' ◷ ほかの回の見出しを薄くする')
@@ -79,10 +79,6 @@ test('the task marks read ✓ ◉ ◷ ⏸ by state, ⏸ loud only on the owner\'
   const two = board(input(SCENES[3]!, 80))
   expect(line(two, /日本語の見出し/)).toBe(' ✓ 日本語の見出しと凡例を足す')
   expect(two.lines.find(one => one.key === 'task:2:1')?.runs[1]?.style).toBe('loud')
-  const stopped = board(input(SCENES[7]!, 80))
-  expect(line(stopped, /詳しい表示を見て/)).toBe(' ✕ あなた 詳しい表示を見て判断する')
-  expect(stopped.lines[0]?.runs.find(run => run.text.includes('作業の見える化'))?.style).toBe('cancel')
-  expect(text(stopped)[0]).toContain('✕ 作業の見える化 /track の試作')
 })
 
 test('the list head names the round and its count, and ends with ✔すべて済み only when every step is ticked, then the record\'s age', () => {
@@ -92,10 +88,6 @@ test('the list head names the round and its count, and ends with ✔すべて済
   const done = line(board(input(SCENES[2]!, 80)), /^回 /) ?? ''
   expect(done).toMatch(/^回 ▪▪  第 2 回のやること 1\/2 +✔すべて済み  記録 2分前$/)
   expect(text(board(input(SCENES[2]!, 80)))[0]).toMatch(/^ ⏸ あなたの番 {2}細い幅のペイン/)
-  const finished = parse('d.todo.md', record('今日の調べもの', '2026-10-27 09:00'))
-  const frame = board({ ...input(SCENES[2]!, 80), track: finished })
-  expect(text(frame)[0]).toBe(' ⏸ あなたの番  ✔ 今日の調べもの')
-  expect(line(frame, /^回 /)).toMatch(/✔すべて済み  記録 2分前$/)
 })
 
 test('every step name sits under its own segment, and the playbook prefix shrinks at 49 columns and drops at 46', () => {
@@ -147,13 +139,34 @@ test('the board puts running cards right and done cards left with the chip, the 
   expect(buttonKeys(frame)).toEqual(expect.arrayContaining(['agent:a1@board', 'agent:a1@desc', 'seats:a1@board', 'agent:a3@board', 'activity@board', 'changes@count', 'activity@count']))
 })
 
-test('an empty .audit still draws the board, and the title says where it looked', () => {
+test('an empty .audit still draws the board, and the title says where it looked with no あなたの番', () => {
   const frame = board(input(SCENES[0]!, 80))
-  expect(text(frame)[0]).toBe(' ⏸ あなたの番  ◇ /proj/.audit に作業の記録 (*.todo.md) がありません')
+  expect(text(frame)[0]).toBe('◇ /proj/.audit に作業の記録 (*.todo.md) がありません')
   expect(line(frame, /^済み/)).toMatch(/^済み +│動いている +$/)
   expect(line(frame, /まだない/)).toBeUndefined()
   expect(line(frame, / main /)).toMatch(/^ main +│ なし +$/)
   expect(text(frame).at(-1)).toMatch(/^▸ ほかのタスク 0  ▸ 決めたこと 0  ▸ 記号 +\[閉じる\]$/)
+})
+
+test('with records but none in progress, the title says 何もない with no あなたの番, no step bar and no task list, and ほかのタスク counts them all', () => {
+  const stopped = parse('s.todo.md', STOPPED_TWO_ROUNDS, NOW - 60_000)
+  const finished = parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW)
+  const nothing = { ...input(SCENES[0]!, 80), others: [finished, stopped] }
+  const lines = text(board(nothing))
+  expect(lines[0]).toBe('◇ 何もない  進んでいる作業はない')
+  expect(lines.filter(one => one.includes('あなたの番'))).toEqual([])
+  expect(lines.filter(one => /^回 |第 \d 回|詳しい表示/.test(one))).toEqual([])
+  expect(lines.at(-1)).toMatch(/^▸ ほかのタスク 2 \(中止 1\)  ▸ 決めたこと 0  ▸ 記号 +\[閉じる\]$/)
+})
+
+test('a press on a record in ほかのタスク opens what it holds: the request, the purpose, the 中止 reason, the steps and the latest round\'s tasks', () => {
+  const stopped = parse('s.todo.md', STOPPED_TWO_ROUNDS, NOW - 60_000)
+  const finished = parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW)
+  const nothing = { ...input(SCENES[0]!, 80), others: [finished, stopped] }
+  const history = board({ ...nothing, open: { frame: 'history', inner: [] } })
+  expect(history.lines.filter(one => one.key === 'history/s.todo.md' || one.key === 'history/d.todo.md')).toHaveLength(2)
+  const open = text(board({ ...nothing, open: { frame: 'history', inner: ['history/s.todo.md'] } }))
+  expect(open).toEqual(expect.arrayContaining(['│ 記録 .audit/s.todo.md  1 分前に更新', '│ 依頼 pstack の動きを図で見せる mod を試作する', '│ 中止 README の手順に切り替えた (readme-setup)', '│ 段 ✓範囲 ⊘参考 ✓作成 ✓比較 ◉確認 ○決定', '│ 第 2 回のやること 1/2', '│ ✓ 日本語の見出しと凡例を足す', '│ ✕ あなた 詳しい表示を見て判断する']))
 })
 
 test('pressing a card opens its detail at the bottom with the model, the effort and the launcher, and a second press closes it', () => {

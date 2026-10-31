@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { isActive, parseTrack, shownOf, taskStates } from '../hooks/record'
+import { focusOf, isActive, parseTrack, taskStates } from '../hooks/record'
 import { FEATURE, NOW, NO_ROUNDS, STOPPED_TWO_ROUNDS, THREE_ROUNDS, TWO_ROUNDS, playbook, record } from './fixtures'
 
 test('the parser keeps each step with its text and note, and a skip: note marks the step skipped', () => {
@@ -69,12 +69,13 @@ test('task states read the first open task of the latest round as now, Operator 
   expect(taskStates(parseTrack('s.todo.md', STOPPED_TWO_ROUNDS, NOW)!)).toEqual(['done', 'cancelled'])
 })
 
-test('the board shows the newest active record, else the newest record of any state', () => {
+test('the board draws the newest active record, and none when no record is active, however recently a finished or stopped one changed', () => {
   const active = parseTrack('a.todo.md', FEATURE, NOW - 10_000)!
   const stopped = parseTrack('s.todo.md', STOPPED_TWO_ROUNDS, NOW)!
   const finished = parseTrack('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW - 5_000)!
   expect([isActive(active), isActive(stopped), isActive(finished)]).toEqual([true, false, false])
-  expect(shownOf([stopped, finished, active])).toBe(active)
-  expect(shownOf([finished, stopped])).toBe(stopped)
-  expect(shownOf([])).toBeUndefined()
+  expect(focusOf([stopped, finished, active])).toBe(active)
+  expect(focusOf([finished, stopped])).toBeUndefined()
+  expect(focusOf([{ ...finished, mtimeMs: NOW + 1_000 }, stopped])).toBeUndefined()
+  expect(focusOf([])).toBeUndefined()
 })
