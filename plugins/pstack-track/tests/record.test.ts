@@ -29,6 +29,26 @@ test('the heading names the workflow before playbook or skill whatever follows, 
   expect(parseTrack('x.todo.md', 'no heading here', NOW)).toBeUndefined()
 })
 
+test('the heading\'s last parenthesis names the workflow without the word playbook or skill and in any case, and an English name the table lacks still leaves the title', () => {
+  const read = (paren: string) => {
+    const track = parseTrack('t.todo.md', playbook(record('見出しを読む', '2026-10-27 10:00'), paren), NOW)!
+    return [track.workflow, track.title]
+  }
+  const parens = ['Feature playbook', 'Feature', 'feature', 'Bug fix', 'bug fix Playbook', 'Arena skill', 'Arena', 'Authoring or modifying a skill', 'Foo', '試作']
+  expect(parens.map(read)).toEqual([
+    ['Feature', '見出しを読む'],
+    ['Feature', '見出しを読む'],
+    ['Feature', '見出しを読む'],
+    ['Bug fix', '見出しを読む'],
+    ['Bug fix', '見出しを読む'],
+    ['Arena', '見出しを読む'],
+    ['Arena', '見出しを読む'],
+    ['Authoring or modifying a skill', '見出しを読む'],
+    ['Foo', '見出しを読む'],
+    ['?', '見出しを読む (試作)'],
+  ])
+})
+
 test('the header fields, the Operator tasks, the notes and the 中止 line read as record-format.md writes them', () => {
   const track = parseTrack('t.todo.md', TWO_ROUNDS, NOW)!
   expect([track.request, track.purpose, track.decisions, track.cancelled]).toEqual([
