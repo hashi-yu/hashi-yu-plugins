@@ -1,7 +1,8 @@
 // The domain of the .audit record: one parsed .todo.md and the readings the pane makes of it. The grammar is
-// record-format.md, which a SessionStart hook teaches Claude, so parseTrack changes only when that file does.
+// record-format.md, which a SessionStart hook teaches Claude.
 
 import type { Round, Step, Task, Track } from '../types'
+import { WORKFLOWS } from './workflows'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -40,12 +41,23 @@ export function shownOf(all: Track[]): Track | undefined {
   return focusOf(all) ?? [...all].sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
 }
 
+const KNOWN = new Map(Object.keys(WORKFLOWS).map(name => [name.toLowerCase(), name]))
+
+const nameIn = (paren: string) =>
+  KNOWN.has(paren.toLowerCase()) ? paren : (/^([A-Za-z -]+) (?:playbook|skill)/i.exec(paren)?.[1] ?? (/^[A-Za-z][A-Za-z -]*$/.test(paren) ? paren : undefined))
+
+function headingOf(text: string): { workflow: string; title: string } {
+  const last = /\s*\(\s*([^()]*?)\s*\)\s*$/.exec(text)
+  const name = last === null ? undefined : nameIn(last[1] ?? '')
+  if (last === null || name === undefined) return { workflow: '?', title: text }
+  return { workflow: KNOWN.get(name.toLowerCase()) ?? name, title: text.slice(0, last.index) }
+}
+
 export function parseTrack(file: string, text: string, mtimeMs: number): Track | undefined {
   const lines = text.split('\n')
   const heading = lines.find(line => line.startsWith('# '))
   if (heading === undefined) return undefined
-  const workflow = /\(([A-Za-z -]+) (?:playbook|skill)/.exec(heading)?.[1] ?? '?'
-  const title = heading.slice(2).replace(/\s*\([^()]*(?:playbook|skill)[^()]*\)\s*$/, '')
+  const { workflow, title } = headingOf(heading.slice(2))
   const bodyAt = lines.findIndex(line => line.startsWith('## '))
   const header = bodyAt < 0 ? lines : lines.slice(0, bodyAt)
   const field = (name: string) => header.find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim()
