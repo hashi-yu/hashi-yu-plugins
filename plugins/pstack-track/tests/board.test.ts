@@ -5,7 +5,7 @@ import { CLOSE, NO_OPEN, board as view, buttonKeys, footerText, frameText, paint
 import type { BoardInput, Frame } from '../hooks/board'
 import { cols } from '../hooks/cells'
 import type { Key, Open, Track } from '../types'
-import { FEATURE, FEATURE_STEPS, NOW, STOPPED_TWO_ROUNDS, THEIRS, TWO_ROUNDS, record } from './fixtures'
+import { FEATURE, FEATURE_STEPS, NOTED, NOW, STOPPED, STOPPED_TWO_ROUNDS, THEIRS, TWO_ROUNDS, record } from './fixtures'
 import { SCENES, input, parse } from './scenes'
 
 /** The terminal frame of a scene: the view painted. */
@@ -172,14 +172,17 @@ test('an active record another session wrote shows under the title with how many
   expect(nothing.slice(0, 2)).toEqual(['◇ 何もない  進んでいる作業はない', '▷ 別のセッションが進行中  別のセッションの作業  12分前'])
 })
 
-test('a press on a record in ほかのタスク opens what it holds: the request, the purpose, the 中止 reason, the decisions, the steps and the latest round\'s tasks', () => {
-  const stopped = parse('s.todo.md', STOPPED_TWO_ROUNDS, NOW - 60_000)
+test('a press on a record in ほかのタスク opens what it holds: the request, the purpose, the 中止 reason, the decisions, the steps with their notes, and every round with its tasks and their notes', () => {
+  const stopped = parse('s.todo.md', NOTED.replace('全部日本語', `全部日本語\n${STOPPED}`), NOW - 60_000)
   const finished = parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW)
   const nothing = { ...input(SCENES[0]!, 80), others: [finished, stopped] }
   const history = board({ ...nothing, open: { frame: 'history', inner: [] } })
   expect(history.lines.filter(one => one.key === 'history/s.todo.md' || one.key === 'history/d.todo.md')).toHaveLength(2)
   const open = text(board({ ...nothing, open: { frame: 'history', inner: ['history/s.todo.md'] } }))
-  expect(open).toEqual(expect.arrayContaining(['│ 記録 .audit/s.todo.md  1 分前に更新', '│ 依頼 pstack の動きを図で見せる mod を試作する', '│ 中止 README の手順に切り替えた (readme-setup)', '│ 決めたこと 文章でなく図で示す · 全部日本語', '│ 段 ✓範囲 ⊘参考 ✓作成 ✓比較 ◉確認 ○決定', '│ 第 2 回のやること 1/2', '│ ✓ 日本語の見出しと凡例を足す', '│ ✕ あなた 詳しい表示を見て判断する']))
+  expect(open).toEqual(expect.arrayContaining(['│ 記録 .audit/s.todo.md  1 分前に更新', '│ 依頼 pstack の動きを図で見せる mod を試作する', '│ 中止 README の手順に切り替えた (readme-setup)', '│ 決めたこと 文章でなく図で示す · 全部日本語', '│ 段 ✓範囲 ⊘参考 ✓作成 ✓比較 ◉確認 ○決定']))
+  const at = (text: string) => open.indexOf(text)
+  const read = ['│   1 範囲 decision: which figure shows what the session is doing.', '│   2 参考 skip: the operator set the direction.', '│ 第 1 回 12:02  やること 2/2', '│ 依頼 playbook トラッカーを試作する', '│ ✓ 試作の mod /track を作る', '│   メモ 記号のレールと木の 2 案。状況は .audit の記録から読む', '│ ✓ あなた 本番のセッションで /track を開いて判断する', '│   メモ あなた: 見ても何が何だか分からない', '│ 第 2 回 12:12  やること 1/2', '│ ✓ 日本語の見出しと凡例を足す', '│   メモ 見出しは「いま」と「次」にした', '│ ✕ あなた 詳しい表示を見て判断する']
+  expect(read.map(at).every((i, n, all) => i >= 0 && (n === 0 || i > all[n - 1]!)), JSON.stringify(open)).toBe(true)
 })
 
 test('pressing a card opens its detail at the bottom with the model, the effort and the launcher, and a second press closes it', () => {
