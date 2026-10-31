@@ -91,17 +91,13 @@ function briefOf($: EngineInterface, toolUseId: ToolUseId, promptFile: string): 
 // Module state dies on hot reload while the atom lives on; the flag only stops two rebuilds running at once.
 let rebuilding: Promise<void> | undefined
 
-/** Nothing a replay would add: no cards, seats, changes or skills, and no replay that found rows. main is left out
- *  because the first turn.start can land before this read. */
-export const needsRebuild = (activity: Activity): boolean =>
-  Object.keys(activity.agents).length === 0 &&
-  Object.keys(activity.seats).length === 0 &&
-  activity.changes.length === 0 &&
-  activity.skills.length === 0 &&
-  (activity.rebuilt === null || activity.rebuilt.rows === 0)
+/** No replay has read rows yet: the rebuild's own record, not what the board holds, since live work can be recorded
+ *  before the first read. A replay that read no rows does not count. */
+export const needsRebuild = (activity: Activity): boolean => activity.rebuilt === null || activity.rebuilt.rows === 0
 
-/** Replays the transcript when the atom holds nothing: a new process after claude --continue. After a hot reload the
- *  atom still holds the live cards, so nothing is replayed over them. */
+/** Replays the transcript until one replay has read rows: after claude --continue, what the earlier process ran. It
+ *  merges into live work already recorded, since a replayed event never overwrites a live one. After a hot reload the
+ *  atom keeps rebuilt, so nothing is replayed twice. */
 export function ensureRebuilt($: EngineInterface): void {
   if (rebuilding !== undefined) return
   rebuilding = read($, activityAtom)

@@ -94,7 +94,7 @@ function world(on: On, records: Record<string, string>, { rows = [], nested = {}
   const closes: string[] = []
   /** The agents whose rows session.messages was asked for, in asking order. */
   const transcripts: string[] = []
-  const reads = { audit: 0 }
+  const reads = { audit: 0, messages: 0 }
   const clock = mock.clock(on, { now: NOW })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -102,6 +102,7 @@ function world(on: On, records: Record<string, string>, { rows = [], nested = {}
   on('session.root', () => ({ value: ROOT }))
   on('session.messages', (_, e) => {
     if (e.agentId !== undefined) transcripts.push(e.agentId)
+    else reads.messages += 1
     return { value: e.agentId === undefined ? rows : (nested[e.agentId] ?? { deny: 'not kept' }) }
   })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -505,6 +506,32 @@ test('after claude --continue an agent whose writes left no stored result reads 
   await ui.press({ key: 'agent:a1/files' })
   lines = await screen(ui)
   expect(lines[lines.indexOf('│ 書いたファイル') + 1]).toBe('│ なし')
+  await ui.unmount()
+})
+
+test('after claude --continue the past comes back even when live work is recorded before the rebuild first reads the board, and it is read once', async ($, on) => {
+  const rows = [said(launch('t0', 'r1', 'past', '前の仕事'))]
+  const { clock, reads } = world(on, { 'f.todo.md': FEATURE }, { rows })
+  // The rebuild's first read of the board answers late, after a live skill was recorded.
+  let held = 0
+  on('state.get', async (_, e, next) => {
+    if (e.key === 'activity' && held === 0) {
+      held += 1
+      await clock.sleep(30)
+    }
+    return next(e)
+  })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Skill', skill: 'pstack:unslop', tool_use_id: 'k1' })
+  await clock.settle()
+  await clock.advance(30)
+  await $.command.run({ command: 'track', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } })
+  await clock.settle()
+  expect(held).toBe(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await row(ui, / past /)).toMatch(/^ past  \? 前の仕事 +│/)
+  expect(await row(ui, /^ ●/)).toMatch(/^ ●1 +│/)
+  expect(reads.messages).toBe(1)
   await ui.unmount()
 })
 
