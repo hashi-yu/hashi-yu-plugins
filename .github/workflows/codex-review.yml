@@ -129,6 +129,32 @@ jobs:
           jq -r "$MASK_TOKENS" "$CODEX_HOME/auth.json"
           jq -r '"auth.json の last_refresh: \(.last_refresh // "不明")"' "$CODEX_HOME/auth.json"
 
+      - name: 既定のブランチから指示とスクリプトを取り出す
+        if: steps.mode.outputs.review == 'true'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/review"
+          mkdir -p "$out"
+          for path in .github/codex-review-prompt.md tools/codex_prior_findings.py; do
+            if ! git show "$GITHUB_SHA:$path" > "$out/${path##*/}"; then
+              echo "::error::$GITHUB_SHA に $path がありません"
+              exit 1
+            fi
+          done
+
+      - name: 前の回の指摘と返信を集める
+        if: steps.mode.outputs.review == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.mode.outputs.pr }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/review"
+          if ! python3 -I "$out/codex_prior_findings.py" --repo "$GITHUB_REPOSITORY" --pr "$PR" > "$out/prior.md"; then
+            echo "::warning::前の回の指摘と返信を集められなかったので、前の回の扱いを渡さずに見直します"
+            printf '前の回の指摘と返信を集められませんでした。前の回の扱いは分かりません。\n' > "$out/prior.md"
+          fi
+
       - name: Codex でレビュー
         if: steps.mode.outputs.review == 'true'
         env:
@@ -141,19 +167,16 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/review"
-          mkdir -p "$out"
-          if ! git show "$GITHUB_SHA:.github/codex-review-prompt.md" > "$out/prompt-head.md"; then
-            echo "::error::$GITHUB_SHA に .github/codex-review-prompt.md がありません"
-            exit 1
-          fi
           if ! mb=$(git merge-base "origin/$BASE" HEAD) || ! git -c core.quotepath=false diff "$mb" HEAD > "$out/diff.txt"; then
             echo "::error::基準ブランチ $BASE との差分を取れません"
             exit 1
           fi
           truncated=$(node -e 'const fs = require("fs"); const diff = fs.readFileSync(process.argv[1], "utf8"); fs.writeFileSync(process.argv[2], diff.slice(0, 60000)); process.stdout.write(String(diff.length > 60000))' "$out/diff.txt" "$out/diff-cut.txt")
           {
-            cat "$out/prompt-head.md"
+            cat "$out/codex-review-prompt.md"
             printf '\n\n# チェックアウト\n\n%s\n' "$GITHUB_WORKSPACE"
+            printf '\n\n# 前の回の指摘とその扱い\n\n'
+            cat "$out/prior.md"
             printf '\n\n# 差分\n'
             cat "$out/diff-cut.txt"
           } > "$out/prompt.md"
