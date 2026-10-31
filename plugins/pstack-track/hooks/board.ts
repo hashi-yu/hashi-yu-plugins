@@ -591,10 +591,13 @@ function recordLines(track: Track, w: number, now: Ms): Line[] {
   const taskLines = (round: Round, task: Task, i: number): Line[] => {
     const state: TaskState = round === latest ? states[i]! : task.done ? 'done' : track.cancelled !== null ? 'cancelled' : 'plan'
     const [glyph, style] = TASK_MARK[state]
-    return [L([R(`${glyph} `, style), ...(task.ask ? [R('あなた ', 'label')] : []), F(task.text, state === 'cancelled' ? 'cancel' : 'dim')]), ...foldLines(task.note, w, 'faint', '  メモ ')]
+    const head = [R(`${glyph} `, style), ...(task.ask ? [R('あなた ', 'label')] : [])]
+    const text = fold(task.text, w - runsCols(head)).map((line, n) => L([...(n === 0 ? head : [R(' '.repeat(runsCols(head)))]), R(line, state === 'cancelled' ? 'cancel' : 'dim')]))
+    return [...text, ...foldLines(task.note, w, 'faint', '  メモ ')]
   }
   return [
-    L([R('記録 ', 'dim'), R(`.audit/${track.file}`, 'dim'), R(`  ${ago(track.mtimeMs, now)}に更新`, 'faint')]),
+    ...foldLines(track.title, w, track.cancelled !== null ? 'cancel' : 'bold'),
+    ...foldLines(`.audit/${track.file}  ${ago(track.mtimeMs, now)}に更新`, w, 'dim', '記録 '),
     ...aboutLines(track, w),
     ...foldLines(track.decisions.join(' · '), w, 'text', '決めたこと '),
     ...foldLines(track.steps.map((step, i) => `${STEP_GLYPH[step.state][0]}${stepInfo(track.workflow, i).short}`).join(' '), w, 'dim', '段 '),
