@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import { EMPTY, NESTED_LIMIT, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started } from './activity'
+import { EMPTY, NESTED_LIMIT, agentIdsIn, bashResult, began, callSeen, ended, reduce, replay, requested, seatsFromSnapshot, started, writeResult } from './activity'
 import type { ActivityEvent, NestedRows } from './activity'
 import type { Activity, ToolUseId } from '../types'
 
@@ -47,6 +47,7 @@ export function observe(on: On): void {
         .then(([r, at]) => record($, bashResult(call, r, at)))
         .catch(() => undefined)
     }
+    void answer.then(r => record($, writeResult(e, r))).catch(() => undefined)
     return answer
   }).catch(($, e, next) => next(e))
 

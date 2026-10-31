@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, Mounted } from 'claude-code/testing'
-import type { On, SessionMessage } from 'claude-code'
+import type { On, SessionMessage, ToolCallResult } from 'claude-code'
 
 import { NESTED_LIMIT } from '../hooks/activity'
 import { CSS, est } from '../hooks/art'
@@ -85,10 +85,11 @@ function walk(node: unknown, inButton = false, overImage = false, afloat = false
 
 type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string }; pr?: { number: number; action: 'created'; url?: string } } }
 /** files: what fs.read answers for a path outside .audit, such as a seat's prompt file. nested: each agent's rows, by
- *  agentId, that session.messages answers; any other agent's is refused. */
-type World = { rows?: SessionMessage[]; nested?: Record<string, SessionMessage[]>; bash?: (command: string) => Bash; files?: Record<string, string> }
+ *  agentId, that session.messages answers; any other agent's is refused. written: what a Write, Edit or NotebookEdit
+ *  of that path answers, by default its record. */
+type World = { rows?: SessionMessage[]; nested?: Record<string, SessionMessage[]>; bash?: (command: string) => Bash; files?: Record<string, string>; written?: Record<string, ToolCallResult> }
 
-function world(on: On, records: Record<string, string>, { rows = [], nested = {}, bash, files = {} }: World = {}) {
+function world(on: On, records: Record<string, string>, { rows = [], nested = {}, bash, files = {}, written = {} }: World = {}) {
   const status: (string | undefined)[] = []
   const closes: string[] = []
   /** The agents whose rows session.messages was asked for, in asking order. */
@@ -107,7 +108,10 @@ function world(on: On, records: Record<string, string>, { rows = [], nested = {}
   on('turn.complete', () => ({ text: '' }))
   on('classic.Stop', () => ({}))
   on('agent.spawn', (_, e) => ({ model: MODEL, agentId: e.tool_use_id.replace(/^tu/, 'a') }))
-  on('tool.call', (_, e) => ({
+  on('tool.call', (_, e) => {
+    const path = e.tool === 'Write' || e.tool === 'Edit' ? e.file_path : e.tool === 'NotebookEdit' ? e.notebook_path : undefined
+    const answer = path === undefined ? undefined : written[path]
+    return answer ?? {
     result:
       e.tool === 'Agent'
         ? { status: 'async_launched', agentId: 'a1', description: e.description, prompt: e.prompt, outputFile: '/o' }
@@ -115,7 +119,8 @@ function world(on: On, records: Record<string, string>, { rows = [], nested = {}
           ? (bash?.(e.command) ?? { stdout: '', stderr: '', interrupted: false })
           : {},
     text: '',
-  }))
+  }
+  })
   on('fs.list', (_, e) => {
     if (e.path === AUDIT) reads.audit += 1
     return {
@@ -201,6 +206,30 @@ test('a launched agent shows in 動いている with its chip and model, opens i
   await ui.press({ key: 'agent:a1@board' })
   expect(await row(ui, /^poteto {2}済み/)).toBe('poteto  済み 12 秒')
   expect(await row(ui, /^報告 /)).toBe('報告 表を埋めた')
+  await ui.unmount()
+})
+
+test('an agent\'s written files list only the writes whose result changed the file, not a failed, refused or held one', async ($, on) => {
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, {
+    written: {
+      '/proj/failed.ts': { isError: true, result: 'String to replace not found', text: 'String to replace not found' },
+      '/proj/denied.ts': { deny: 'not allowed' },
+      '/proj/held.ts': { result: { filePath: '/proj/held.ts', staged: true }, text: '' },
+    },
+  })
+  await openTrack($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await launchAgent($)
+  await $.tool.call({ tool: 'Write', file_path: '/proj/done.ts', content: 'x', tool_use_id: 'w1', agentId: 'a1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/proj/failed.ts', old_string: 'a', new_string: 'b', tool_use_id: 'w2', agentId: 'a1' })
+  await $.tool.call({ tool: 'Write', file_path: '/proj/denied.ts', content: 'x', tool_use_id: 'w3', agentId: 'a1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/proj/held.ts', old_string: 'a', new_string: 'b', tool_use_id: 'w4', agentId: 'a1' })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'agent:a1@board' })
+  expect(await row(ui, /^▸ 書いたファイル/)).toBe('▸ 書いたファイル 1 · commit 0')
+  await ui.press({ key: 'agent:a1/files' })
+  expect((await screen(ui)).filter(line => line.startsWith('│ · '))).toEqual(['│ · /proj/done.ts'])
   await ui.unmount()
 })
 

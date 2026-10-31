@@ -46,8 +46,8 @@ export type ActivityEvent =
   | { kind: 'agent.started'; toolUseId: ToolUseId | null; agentId: AgentId; at: Ms | null; parent: ActorId; type: string; name: string | null; model: string; description: string; prompt: string; background: boolean; resumed: boolean; origin: Origin }
   | { kind: 'agent.ended'; agentId: AgentId; at: Ms | null; durationMs: number | null; reason: TurnCompleteReason | 'unknown'; answer: string }
   | { kind: 'main.turn'; at: Ms; working: boolean }
-  | { kind: 'call.seen'; toolUseId: ToolUseId; at: Ms; by: ActorId; tool: string; text: string; written: string | null }
-  /** A file a replayed Write, Edit or NotebookEdit wrote: the path alone, since the transcript holds no time. */
+  | { kind: 'call.seen'; toolUseId: ToolUseId; at: Ms; by: ActorId; tool: string; text: string }
+  /** A file a Write, Edit or NotebookEdit changed, from its result: the path alone, since a transcript holds no time. */
   | { kind: 'write.seen'; by: ActorId; path: string }
   | { kind: 'commit.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; sha: string; branch: string | null; subject: string | null }
   | { kind: 'pr.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; number: number; url: string | null; action: PrAction }
@@ -192,12 +192,12 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         const seen = a.main.calls.some(call => call.toolUseId === ev.toolUseId)
         const calls = seen ? a.main.calls : [...a.main.calls, { toolUseId: ev.toolUseId, at: ev.at, tool: ev.tool, text: ev.text }].slice(-CAP.calls)
         const lastCall = a.main.lastCall === null || a.main.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : a.main.lastCall
-        return { ...a, main: { ...a.main, lastCall, calls, written: appendUnique(a.main.written, ev.written, CAP.written) } }
+        return { ...a, main: { ...a.main, lastCall, calls } }
       }
       const card = a.agents[ev.by]
       if (card === undefined) return a
       const lastCall = card.lastCall === null || card.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : card.lastCall
-      return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall, written: appendUnique(card.written, ev.written, CAP.written) } } }
+      return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall } } }
     }
     case 'write.seen': {
       if (ev.by === 'main') return { ...a, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
@@ -475,14 +475,14 @@ function writtenPath(e: ToolCallInput): string | null {
 }
 
 /** tool.call of any tool, before next(e): a call.seen for NOTABLE_TOOLS, a skill.seen for Skill, a seat.started for a
- *  Bash command that runs seat_runner.py. */
+ *  Bash command that runs seat_runner.py. A call is only tried here; what it wrote comes from writeResult(). */
 export function callSeen(e: ToolCallInput, at: Ms): readonly ActivityEvent[] {
   const by = actor(e.agentId)
   const id = toolUse(e.tool_use_id)
   const out: ActivityEvent[] = []
   if (NOTABLE_TOOLS.includes(e.tool)) {
     const head = summaryOf(e).replace(/\s+/g, ' ').trim()
-    out.push({ kind: 'call.seen', toolUseId: id, at, by, tool: e.tool, text: chars(`${e.tool} ${head}`, CAP.call), written: writtenPath(e) })
+    out.push({ kind: 'call.seen', toolUseId: id, at, by, tool: e.tool, text: chars(`${e.tool} ${head}`, CAP.call) })
   }
   if (e.tool === 'Skill') out.push({ kind: 'skill.seen', toolUseId: id, at, by, skill: e.skill, args: e.args ?? null })
   if (e.tool === 'Bash') {
@@ -518,6 +518,18 @@ function bashFacts(command: string, result: unknown, toolUseId: ToolUseId, by: A
 export function bashResult(e: Pick<BashCall, 'command' | 'tool_use_id' | 'agentId'>, r: ToolCallResult, at: Ms): readonly ActivityEvent[] {
   if (r.deny !== undefined || r.isError === true) return []
   return bashFacts(e.command, r.result, toolUse(e.tool_use_id), actor(e.agentId), at)
+}
+
+/** A Write, Edit or NotebookEdit record that left its file as it was: held for the owner's review, or a notebook
+ *  error. A result the transcript did not store (a subagent's) says nothing either way. */
+const unwritten = (result: unknown): boolean => isRecord(result) && (result.staged === true || (typeof result.error === 'string' && result.error !== ''))
+
+/** Any tool.call once next(e) answered: a write.seen for a Write, Edit or NotebookEdit that changed its file. A deny,
+ *  an error, a write held for review or a notebook error writes nothing, as in replay(). */
+export function writeResult(e: ToolCallInput, r: ToolCallResult): readonly ActivityEvent[] {
+  const path = writtenPath(e)
+  if (path === null || r.deny !== undefined || r.isError === true || unwritten(r.result)) return []
+  return [{ kind: 'write.seen', by: actor(e.agentId), path }]
 }
 
 /** classic.Stop and classic.SubagentStop: the in-flight background_tasks snapshot. One function, so the day another
@@ -583,7 +595,7 @@ export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: 
           if (use.isError !== true) out.push(...bashFacts(command, use.result, id, by, null))
         } else if (use.tool === 'Skill') {
           out.push({ kind: 'skill.seen', toolUseId: id, at: null, by, skill: str(input.skill), args: str(input.args) || null })
-        } else if (use.isError !== true) {
+        } else if (use.isError !== true && !unwritten(use.result)) {
           const path = use.tool === 'Write' || use.tool === 'Edit' ? str(input.file_path) : use.tool === 'NotebookEdit' ? str(input.notebook_path) : ''
           if (path !== '') out.push({ kind: 'write.seen', by, path })
         }

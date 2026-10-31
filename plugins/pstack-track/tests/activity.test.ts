@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { SessionMessage, ToolCallResult } from 'claude-code'
 
-import { CAP, EMPTY, bashResult, callSeen, chipOf, modelAlias, reduce, replay, seatArgv, seatsBeside, started } from '../hooks/activity'
+import { CAP, EMPTY, bashResult, callSeen, chipOf, modelAlias, reduce, replay, seatArgv, seatsBeside, started, writeResult } from '../hooks/activity'
 import type { ActivityEvent } from '../hooks/activity'
 import type { Activity, AgentId, ToolUseId } from '../types'
 
@@ -83,6 +83,29 @@ test('a resume whose call names no effort reads as the default, wherever its req
   expect(fold([resumed, end2], first).agents[A1]?.effort).toBe('xhigh')
 })
 
+test('a write counts once its result says the file changed, and live and replayed the same calls give the same files', () => {
+  type Call = { input: Parameters<typeof callSeen>[0]; result: ToolCallResult }
+  const ok = (extra: Record<string, unknown> = {}): ToolCallResult => ({ result: { filePath: '', ...extra }, text: '' })
+  const calls: Call[] = [
+    { input: { tool: 'Write', tool_use_id: 'w1', agentId: 'a1', file_path: '/p/a.ts', content: 'x' }, result: ok() },
+    { input: { tool: 'Edit', tool_use_id: 'w2', agentId: 'a1', file_path: '/p/failed.ts', old_string: 'a', new_string: 'b' }, result: { isError: true, result: 'String to replace not found', text: 'String to replace not found' } },
+    { input: { tool: 'Write', tool_use_id: 'w3', agentId: 'a1', file_path: '/p/denied.ts', content: 'x' }, result: { deny: 'not allowed' } },
+    { input: { tool: 'Edit', tool_use_id: 'w4', agentId: 'a1', file_path: '/p/held.ts', old_string: 'a', new_string: 'b' }, result: ok({ staged: true }) },
+    { input: { tool: 'NotebookEdit', tool_use_id: 'w5', agentId: 'a1', notebook_path: '/p/broken.ipynb', new_source: 'x' }, result: ok({ error: 'Cell not found' }) },
+    { input: { tool: 'NotebookEdit', tool_use_id: 'w6', agentId: 'a1', notebook_path: '/p/n.ipynb', new_source: 'x' }, result: ok() },
+  ]
+  const live = fold(calls.flatMap(call => [...callSeen(call.input, NOW), ...writeResult(call.input, call.result)]), fold([start]))
+  expect(live.agents[A1]?.written).toEqual(['/p/a.ts', '/p/n.ipynb'])
+  expect(live.agents[A1]?.lastCall?.text).toBe('NotebookEdit /p/n.ipynb')
+  // The same calls as a transcript stores them: a refused one as an error, as the model read it.
+  const used = calls.map(({ input: { tool, tool_use_id, agentId: _agent, ...rest }, result }) =>
+    result.deny !== undefined ? { tool_use_id, tool, input: rest, result: result.deny, isError: true as const } : { tool_use_id, tool, input: rest, result: result.result, ...(result.isError ? { isError: true as const } : {}) },
+  )
+  const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'tu1', tool: 'Agent', input: { description: '表を埋める', prompt: 'p', subagent_type: 'pstack:poteto-agent' }, agentId: 'a1', result: { status: 'completed', agentId: 'a1', content: [] } }] }]
+  const replayed = fold(replay(rows, { a1: [{ role: 'assistant', text: '', toolUses: used }] }, NOW))
+  expect(replayed.agents[A1]?.written).toEqual(live.agents[A1]?.written)
+})
+
 test('a replayed transcript brings back the files main and an agent wrote, once each and with no time, and leaves their calls alone', () => {
   const write = (id: string, tool: string, input: Record<string, unknown>, isError?: true) => ({ tool_use_id: id, tool, input, result: {}, ...(isError ? { isError } : {}) })
   const rows: SessionMessage[] = [
@@ -103,8 +126,8 @@ test('a replayed transcript brings back the files main and an agent wrote, once 
   expect(activity.main.written).toEqual(['/p/plan.md'])
   expect(activity.agents[A1]?.written).toEqual(['/p/board.ts', '/p/n.ipynb'])
   expect([activity.main.lastCall, activity.main.calls, activity.agents[A1]?.lastCall]).toEqual([null, [], null])
-  const later: ActivityEvent = { kind: 'call.seen', toolUseId: TU2, at: NOW + 5000, by: A1, tool: 'Write', text: 'Write /p/new.ts', written: '/p/new.ts' }
-  expect(fold([later], activity).agents[A1]).toMatchObject({ lastCall: { at: NOW + 5000, text: 'Write /p/new.ts' }, written: ['/p/board.ts', '/p/n.ipynb', '/p/new.ts'] })
+  const later: ActivityEvent[] = [{ kind: 'call.seen', toolUseId: TU2, at: NOW + 5000, by: A1, tool: 'Write', text: 'Write /p/new.ts' }, { kind: 'write.seen', by: A1, path: '/p/new.ts' }]
+  expect(fold(later, activity).agents[A1]).toMatchObject({ lastCall: { at: NOW + 5000, text: 'Write /p/new.ts' }, written: ['/p/board.ts', '/p/n.ipynb', '/p/new.ts'] })
 })
 
 test('an agent\'s replayed rows land after the rows that started it, whatever order the nested map lists them in', () => {
@@ -191,10 +214,10 @@ test('commits, PRs and skills are kept once per tool call and capped at the newe
 test('a main turn flips working, and a call by an agent the board does not know is dropped', () => {
   const on = fold([{ kind: 'main.turn', at: NOW, working: true }])
   expect(on.main).toMatchObject({ working: true, since: NOW })
-  const ghost: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'nobody' as AgentId, tool: 'Bash', text: 'Bash ls', written: null }
+  const ghost: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'nobody' as AgentId, tool: 'Bash', text: 'Bash ls' }
   expect(fold([ghost], on)).toEqual(on)
-  const mine: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'main', tool: 'Write', text: 'Write a.ts', written: '/p/a.ts' }
-  expect(fold([mine, mine], on).main).toMatchObject({ lastCall: { at: NOW, text: 'Write a.ts' }, written: ['/p/a.ts'] })
+  const mine: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'main', tool: 'Write', text: 'Write a.ts' }
+  expect(fold([mine, mine], on).main).toMatchObject({ lastCall: { at: NOW, text: 'Write a.ts' }, calls: [{ toolUseId: TU1, at: NOW, tool: 'Write', text: 'Write a.ts' }], written: [] })
 })
 
 test('agent.spawn answers for a workflow agent, a teammate or a deny make no card', () => {

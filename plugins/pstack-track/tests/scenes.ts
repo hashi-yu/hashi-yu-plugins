@@ -48,7 +48,8 @@ const BUSY = fold([
   { kind: 'commit.seen', toolUseId: tu('c1'), at: NOW - 100_000, by: id('a1'), sha: '1a2b3c4', branch: 'main', subject: '表を足す' },
   { kind: 'pr.seen', toolUseId: tu('p1'), at: NOW - 90_000, by: 'main', number: 12, url: 'https://x/pull/12', action: 'created' },
   { kind: 'skill.seen', toolUseId: tu('k1'), at: NOW - 80_000, by: 'main', skill: 'pstack:unslop', args: null },
-  { kind: 'call.seen', toolUseId: tu('w1'), at: NOW - 70_000, by: id('a1'), tool: 'Write', text: 'Write hooks/board.ts', written: '/p/hooks/board.ts' },
+  { kind: 'call.seen', toolUseId: tu('w1'), at: NOW - 70_000, by: id('a1'), tool: 'Write', text: 'Write hooks/board.ts' },
+  { kind: 'write.seen', by: id('a1'), path: '/p/hooks/board.ts' },
 ])
 const IDLE_AFTER = fold([{ kind: 'main.turn', at: NOW - 60_000, working: false }, start('a1', NOW - 500_000), end('a1', NOW - 100_000)])
 const REPLAYED = fold([
