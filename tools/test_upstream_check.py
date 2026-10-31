@@ -210,6 +210,13 @@ class UpstreamCheckTest(unittest.TestCase):
         self.assertIn(f"基点 `acbfadf` と `main` の先頭 `{HEAD[:7]}` には共通の祖先がありません。", md)
         self.assertNotIn("新しいコミット 0 件", md)
 
+    def test_no_common_ancestor_report_does_not_claim_no_changes(self):
+        md = uc.render_markdown(uc.unrelated_report(CONFIG, "acbfadf", HEAD, ALL_ROLES))
+        for absent in ("変更はありません", "キーワードは見つかりませんでした", "新しいコミットはありません", "上の変更を読み"):
+            self.assertNotIn(absent, md)
+        for heading in ("依存ファイルの変更", "重なりの可能性（キーワード）", "コミット一覧"):
+            self.assertIn("検査していません", section(md, heading))
+
     def test_roles_do_not_matter_without_new_commits(self):
         report, _ = render(compare_payload([], commits=[], status="identical"), uc.check_roles(None, CONFIG))
         self.assertEqual(uc.classify(report), uc.Result.UP_TO_DATE)
