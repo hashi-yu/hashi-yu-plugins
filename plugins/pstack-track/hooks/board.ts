@@ -59,6 +59,8 @@ export type BoardInput = {
   track: Track | undefined
   /** Every record but track, for ▸ ほかのタスク N and its block. */
   others: Track[]
+  /** The active records another session wrote, newest first, for the line under the title. */
+  elsewhere: Track[]
   activity: Activity
   /** Already floored at 40 by the caller. */
   width: number
@@ -73,6 +75,10 @@ export type BoardInput = {
 /** The record's title after whose turn it is: ⏸ あなたの番 when nobody works, ▶ otherwise. With no record in progress,
  *  what the board found instead, and no turn, since no task waits on the owner. */
 export type Title = { status: 'waiting' | 'running'; text: string; key: 'task' } | { status: null; text: string; key: null }
+
+/** The line under the title while another session's record is active: how many, the newest one's title, and the
+ *  minutes since it changed, which tell a session at work from a record left open. */
+export type Elsewhere = { n: number; title: string; age: number }
 
 export type BarStep = { key: `step:${number}`; name: string; state: StepState }
 /** The playbook and its steps; null when the record has no steps. The playbook is '' when the record names none. */
@@ -144,6 +150,7 @@ export type View = {
   /** The frame keys drawn this time. press() treats these in replace mode and every other key in place. */
   keys: ReadonlySet<Key>
   title: Title
+  elsewhere: Elsewhere | null
   bar: Bar | null
   list: TaskList | null
   divider: Divider | null
@@ -175,9 +182,11 @@ const STEP_GLYPH: Record<StepState, [string, Style]> = { done: ['✓', 'done'], 
 export const TASK_MARK: Record<TaskState, [string, Style]> = { done: ['✓', 'done'], answered: ['✓', 'done'], now: ['◉', 'now'], plan: ['◷', 'todo'], ask: ['⏸', 'label'], cancelled: ['✕', 'cancel'] }
 
 export function board(input: BoardInput): View {
-  const { track, activity, others, width, now } = input
+  const { track, activity, others, elsewhere, width, now } = input
+  const newest = elsewhere[0]
   const parts: Parts = {
     title: titleOf(input),
+    elsewhere: newest === undefined ? null : { n: elsewhere.length, title: newest.title, age: minutes(newest.mtimeMs, now) },
     bar: track === undefined ? null : barOf(track),
     list: track === undefined ? null : listOf(track, activity, now),
     divider: track === undefined ? null : { started: when(track.startedAt, now), elapsed: minutes(track.startedAt, now) },
@@ -223,6 +232,9 @@ export function buttonKeys(frame: Frame): string[] {
 export const frameText = (frame: Frame): string[] => frame.lines.map(line => line.runs.map(run => run.text).join(''))
 
 const isKey = (key: PressKey): key is Key => key !== 'close'
+
+/** The words of the line under the title, shared by both paintings and the detail label. */
+export const elsewhereText = (n: number) => `別のセッションが進行中${n > 1 ? ` ${n}` : ''}`
 
 /** The text of the footer's three press items, shared by both paintings and the detail label. */
 export const footerText = (footer: Footer) => ({
@@ -305,6 +317,7 @@ function boardOf(activity: Activity): Board {
 function keysOf(parts: Parts): Set<Key> {
   const out = new Set<Key>()
   if (parts.title.key !== null) out.add(parts.title.key)
+  if (parts.elsewhere !== null) out.add('elsewhere')
   if (parts.bar !== null) {
     out.add('steps')
     for (const step of parts.bar.steps) out.add(step.key)
@@ -344,6 +357,7 @@ function labelFor(parts: Parts, key: Key): string {
   if (key === 'steps') return bar === null || bar.playbook === '' ? '段' : `${bar.playbook} の段`
   if (key === 'rounds') return `第 ${list?.round ?? 0} 回のやること`
   if (key === 'rebuilt') return '復元'
+  if (key === 'elsewhere') return elsewhereText(parts.elsewhere?.n ?? 0)
   if (key === 'legend') return '記号'
   if (key === 'history') return footerText(footer).history
   if (key === 'decisions') return footerText(footer).decisions
@@ -364,7 +378,7 @@ function labelFor(parts: Parts, key: Key): string {
 /** The view as the terminal's lines: the prototype's width rules, every line at most view.width cells. */
 export function paint(view: View): Frame {
   const W = view.width
-  const lines: Line[] = [paintTitle(view.title), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), ...paintFooter(view.footer, W)]
+  const lines: Line[] = [paintTitle(view.title), ...paintElsewhere(view.elsewhere), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), ...paintFooter(view.footer, W)]
   return { lines: paintDetail(lines, view.detail, W), keys: view.keys }
 }
 
@@ -372,6 +386,11 @@ function paintTitle(title: Title): Line {
   if (title.key === null) return L([F(title.text, 'dim')])
   const status = title.status === 'waiting' ? [R(' ⏸ あなたの番 ', 'loud', 'task', 'title'), R(' ', 'text', 'task', 'title')] : [R('▶ ', 'run', 'task', 'title')]
   return L([...status, F(title.text, 'bold', 'task', 'title')], 'task')
+}
+
+function paintElsewhere(elsewhere: Elsewhere | null): Line[] {
+  if (elsewhere === null) return []
+  return [L([R('▷ ', 'todo'), R(`${elsewhereText(elsewhere.n)}  `, 'dim'), F(elsewhere.title, 'text'), R(`  ${elsewhere.age}分前`, 'faint')], 'elsewhere')]
 }
 
 /** The step bar and every step's name under its segment. A segment is as wide as its name, grows with the pane up
@@ -584,7 +603,7 @@ const actorName = (activity: Activity, id: ActorId): string => (id === 'main' ? 
 const stateWord = (running: boolean) => (running ? '動いている' : '済み')
 
 function details(input: BoardInput): Registry {
-  const { track, others, activity, now } = input
+  const { track, others, elsewhere, activity, now } = input
   const reg: Registry = {}
   const taskRow = (round: Round, task: Task, i: number) =>
     L([R(task.done ? '✓ ' : '□ ', task.done ? 'done' : 'todo'), ...(task.ask ? [R('あなた ', 'label')] : []), F(task.text, 'dim')], `task:${round.n}:${i}`)
@@ -681,6 +700,7 @@ function details(input: BoardInput): Registry {
     ...(older.length > 0 ? [L([R(`▸ 以前の記録 ${older.length} 件`, 'press'), R(older.some(one => one.cancelled !== null) ? ` (中止 ${older.filter(one => one.cancelled !== null).length})` : '', 'dim')], 'history/older')] : []),
   ]
   reg['history/older'] = () => older.map(historyRow)
+  reg.elsewhere = () => [L([R('別のセッションの記録', 'bold'), R(`  進行中 ${elsewhere.length} 件 (新しい順)`, 'dim')]), ...elsewhere.map(historyRow)]
 
   reg.legend = w => [
     L([R('記号', 'bold')]),

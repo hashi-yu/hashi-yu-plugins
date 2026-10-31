@@ -17,6 +17,7 @@ export const CAP = {
   report: 2000,
   call: 120,
   written: 40,
+  records: 20,
   changes: 200,
   skills: 100,
   calls: 60,
@@ -37,6 +38,7 @@ export const EMPTY: Activity = {
   changes: [],
   skills: [],
   main: { working: false, since: 0, lastCall: null, calls: [], written: [] },
+  records: [],
   rebuilt: null,
 }
 
@@ -90,6 +92,10 @@ const cardWithTool = (agents: Activity['agents'], toolUseId: ToolUseId) => Objec
 
 const appendUnique = (list: string[], item: string | null, cap: number) =>
   item === null || list.includes(item) ? list : [...list, item].slice(-cap)
+
+/** The file name of an .audit record, by its name alone: the root the pane reads and the path a write names can spell
+ *  one folder two ways, through a symlink. */
+const recordName = (path: string): string | null => /\/\.audit\/([^/]+\.todo\.md)$/.exec(path)?.[1] ?? null
 
 /**
  * The one writer. Pure and total: every event on every state returns a state, and the same event applied twice lands
@@ -215,9 +221,10 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       return card === undefined || card.origin === 'live' || card.unseenWrites ? a : { ...a, agents: { ...a.agents, [ev.by]: { ...card, unseenWrites: true } } }
     }
     case 'write.seen': {
-      if (ev.by === 'main') return { ...a, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
+      const records = appendUnique(a.records, recordName(ev.path), CAP.records)
+      if (ev.by === 'main') return { ...a, records, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
       const card = a.agents[ev.by]
-      return card === undefined ? a : { ...a, agents: { ...a.agents, [ev.by]: { ...card, written: appendUnique(card.written, ev.path, CAP.written) } } }
+      return card === undefined ? { ...a, records } : { ...a, records, agents: { ...a.agents, [ev.by]: { ...card, written: appendUnique(card.written, ev.path, CAP.written) } } }
     }
     case 'commit.seen':
     case 'pr.seen': {

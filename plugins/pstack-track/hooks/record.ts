@@ -31,10 +31,15 @@ const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
 /** Not cancelled, and a step or a task still open. */
 export const isActive = (track: Track) => track.cancelled === null && (cursorOf(track) >= 0 || tasksOf(track).some(task => !task.done))
 
-/** The record the board draws: the newest active one. None when no record is active, so a finished or stopped task
- *  never reads as the one in progress. */
-export function focusOf(all: Track[]): Track | undefined {
-  return all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
+/** What the top half draws. shown is the newest active record this session wrote, and none once all of those are
+ *  finished or stopped, so another session's task never reads as this one's. With no record written by this session,
+ *  it is the newest active record of all. elsewhere is every other active record this session did not write, newest
+ *  first. */
+export function focusOf(all: Track[], mine: readonly string[]): { shown: Track | undefined; elsewhere: Track[] } {
+  const active = all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const ours = (track: Track) => mine.includes(track.file)
+  const shown = all.some(ours) ? active.find(ours) : active[0]
+  return { shown, elsewhere: active.filter(track => track !== shown && !ours(track)) }
 }
 
 const KNOWN = new Map(Object.keys(WORKFLOWS).map(name => [name.toLowerCase(), name]))

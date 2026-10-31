@@ -117,6 +117,9 @@ export type Activity = {
   changes: Change[]
   skills: SkillUse[]
   main: Main
+  /** The .audit records this session wrote, by file name, main's and every agent's, in the order first written. The
+   *  pane draws one of these before another session's. */
+  records: string[]
   /** Set once a transcript replay ran; the 済み head shows 復元 while a replayed card is on the board. */
   rebuilt: Rebuilt | null
 }
@@ -131,6 +134,7 @@ export type FrameKey =
   | `round:${number}`
   | `task:${number}:${number}`
   | 'decisions'
+  | 'elsewhere'
   | 'activity'
   | `agent:${string}`
   | `seats:${string}`
