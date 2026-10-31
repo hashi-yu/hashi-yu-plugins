@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 
 RUNNER = (Path(__file__).resolve().parent.parent / "plugins" / "pstack-external-seats"
@@ -79,6 +80,13 @@ def cursor_assistant(text):
 
 
 CURSOR_ASSISTANT = cursor_assistant("draft")
+
+
+def kill_client_groups_carrying(marker):
+    pids = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+    for pid in pids:
+        os.killpg(int(pid), signal.SIGKILL)
+    return pids
 
 
 class SeatRunner(unittest.TestCase):
@@ -370,6 +378,22 @@ class SeatRunner(unittest.TestCase):
                 os.kill(grandchild, 9)
                 self.fail(f"grandchild {grandchild} survived the timeout")
             time.sleep(0.05)
+
+    def test_a_seat_whose_log_cannot_be_opened_stops_its_client_and_fails_in_one_line(self):
+        marker = f"seat-log-{uuid.uuid4().hex}"
+        self.prompt.write_text(marker)
+        self.addCleanup(self.workdir.chmod, 0o755)
+        self.addCleanup(kill_client_groups_carrying, marker)
+        for case, workdir_mode, model in (("read-only workdir", 0o555, "opencode/glm-5.3-flash-free"),
+                                          ("name too long", 0o755, "opencode/" + "m" * 240)):
+            with self.subTest(case=case):
+                self.workdir.chmod(workdir_mode)
+                result = self.run_seat("readonly", f"opencode:{model}", behavior="hang",
+                                       env={"SEAT_TIMEOUT": "60"}, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertEqual(kill_client_groups_carrying(marker), [], "the client outlived the runner")
 
     def test_malformed_entries_exit_2_without_running_anything(self):
         for entry in ("opencode/glm-5.3-flash-free", "codex:openai/gpt", "pi:grok", "opencode:a/b c",
