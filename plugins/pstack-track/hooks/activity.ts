@@ -4,7 +4,7 @@
 // in a test with no engine.
 
 import type { AgentSpawnInput, AgentSpawnResult, SessionMessage, ToolCallInput, ToolCallResult, TurnCompleteInput, TurnCompleteReason, TurnStartInput } from 'claude-code'
-import type { Activity, ActorId, AgentCard, AgentId, Change, Commit, Done, Effort, EndReason, Ms, Origin, Pr, PrAction, Running, Seat, ToolUseId } from '../types'
+import type { Activity, ActorId, AgentCard, AgentId, Change, Commit, Done, Effort, EndReason, Held, Ms, Origin, Pr, PrAction, Running, Seat, ToolUseId } from '../types'
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 type Assert<T extends true> = T
@@ -22,6 +22,7 @@ export const CAP = {
   skills: 100,
   calls: 60,
   agents: 200,
+  held: 20,
   seats: 60,
 } as const
 
@@ -34,6 +35,7 @@ const RUNNING: Running = { state: 'running' }
 export const EMPTY: Activity = {
   agents: {},
   pending: {},
+  held: {},
   seats: {},
   changes: [],
   skills: [],
@@ -93,6 +95,22 @@ const cardWithTool = (agents: Activity['agents'], toolUseId: ToolUseId) => Objec
 const appendUnique = (list: string[], item: string | null, cap: number) =>
   item === null || list.includes(item) ? list : [...list, item].slice(-cap)
 
+const newer = (was: { at: Ms; text: string } | null, at: Ms, text: string) => (was === null || was.at <= at ? { at, text } : was)
+
+const NOTHING_HELD: Held = { written: [], lastCall: null }
+
+/** Keeps what an agent with no card did, moved to the newest place, and drops the oldest over CAP.held. */
+function hold(a: Activity, id: AgentId, change: (was: Held) => Held): Activity {
+  const { [id]: was = NOTHING_HELD, ...rest } = a.held
+  return { ...a, held: Object.fromEntries([...Object.entries(rest), [id, change(was)]].slice(-CAP.held)) }
+}
+
+/** A card made for an agent seen first now takes what it did before, and the held entry goes. */
+function adopt(a: Activity, card: AgentCard): { card: AgentCard; held: Activity['held'] } {
+  const { [card.id]: early, ...held } = a.held
+  return { card: early === undefined ? card : { ...card, written: early.written, lastCall: early.lastCall }, held }
+}
+
 /** The file name of an .audit record, by its name alone: the root the pane reads and the path a write names can spell
  *  one folder two ways, through a symlink. */
 const recordName = (path: string): string | null => /\/\.audit\/([^/]+\.todo\.md)$/.exec(path)?.[1] ?? null
@@ -108,7 +126,9 @@ const recordName = (path: string): string | null => /\/\.audit\/([^/]+\.todo\.md
  *   never reopens a done card. A resumed start reopens it with its own toolUseId, description, brief and model
  *   wherever they are not empty, and its request's effort, none included (with no request, the last run's); the next
  *   end closes it with its report. An end at or after the resumed
- *   start's time is that run's own, landed first, so the start leaves it done.
+ *   start's time is that run's own, landed first, so the start leaves it done. An end before a running card's start
+ *   is the earlier run's, landed after the resume, so it leaves the card running.
+ * - A write or call by an agent with no card yet is held, and the card its start or end makes takes it.
  * - A replayed event (at null) creates an absent card or fills an empty field, and on a replayed card a replayed
  *   resume and its end replace the run before them. It never overwrites a time, a run or an effort that a live event
  *   set, because the rebuild may land after the first live turn began recording, and it fills a live card's effort
@@ -158,7 +178,10 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
         startedAt: ev.at,
         origin: ev.origin,
       }
-      if (was === undefined) return { ...a, pending: rest, agents: capAgents({ ...a.agents, [ev.agentId]: fresh }) }
+      if (was === undefined) {
+        const { card, held } = adopt(a, fresh)
+        return { ...a, pending: rest, held, agents: capAgents({ ...a.agents, [ev.agentId]: card }) }
+      }
       const resumedLive = ev.resumed && ev.origin === 'live'
       // A spawn and a turn's end are recorded apart, so a resumed run's own end can land first. A done run that ended
       // at or after this start is this one's.
@@ -196,10 +219,11 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       // The transcript also holds this process's own launches, so a replayed end must not close a live card or replace
       // a live end. A replayed end after a replayed end is the later run's, since the transcript is in time order.
       if (known !== undefined && ev.at === null && (known.origin === 'live' || (known.run.state === 'done' && known.run.endedAt !== null))) return a
-      const was = known ?? { ...stubCard(ev.agentId), origin: ev.at === null ? ('replayed' as const) : ('live' as const) }
+      if (known?.run.state === 'running' && ev.at !== null && known.startedAt !== null && ev.at < known.startedAt) return a
+      const { card: was, held } = known !== undefined ? { card: known, held: a.held } : adopt(a, { ...stubCard(ev.agentId), origin: ev.at === null ? 'replayed' : 'live' })
       const report = clipped(ev.answer, CAP.report)
       const run: Done = { state: 'done', endedAt: ev.at, durationMs: ev.durationMs, reason: ev.reason, report: report.text, reportChars: report.count }
-      return { ...a, agents: capAgents({ ...a.agents, [ev.agentId]: { ...was, run } }) }
+      return { ...a, held, agents: capAgents({ ...a.agents, [ev.agentId]: { ...was, run } }) }
     }
     case 'main.turn':
       return { ...a, main: { ...a.main, working: ev.working, since: ev.at } }
@@ -207,13 +231,11 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       if (ev.by === 'main') {
         const seen = a.main.calls.some(call => call.toolUseId === ev.toolUseId)
         const calls = seen ? a.main.calls : [...a.main.calls, { toolUseId: ev.toolUseId, at: ev.at, tool: ev.tool, text: ev.text }].slice(-CAP.calls)
-        const lastCall = a.main.lastCall === null || a.main.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : a.main.lastCall
-        return { ...a, main: { ...a.main, lastCall, calls } }
+        return { ...a, main: { ...a.main, lastCall: newer(a.main.lastCall, ev.at, ev.text), calls } }
       }
       const card = a.agents[ev.by]
-      if (card === undefined) return a
-      const lastCall = card.lastCall === null || card.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : card.lastCall
-      return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall } } }
+      if (card === undefined) return hold(a, ev.by, was => ({ ...was, lastCall: newer(was.lastCall, ev.at, ev.text) }))
+      return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall: newer(card.lastCall, ev.at, ev.text) } } }
     }
     case 'writes.unseen': {
       const card = a.agents[ev.by]
@@ -224,7 +246,8 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       const records = appendUnique(a.records, recordName(ev.path), CAP.records)
       if (ev.by === 'main') return { ...a, records, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
       const card = a.agents[ev.by]
-      return card === undefined ? { ...a, records } : { ...a, records, agents: { ...a.agents, [ev.by]: { ...card, written: appendUnique(card.written, ev.path, CAP.written) } } }
+      if (card === undefined) return hold({ ...a, records }, ev.by, was => ({ ...was, written: appendUnique(was.written, ev.path, CAP.written) }))
+      return { ...a, records, agents: { ...a.agents, [ev.by]: { ...card, written: appendUnique(card.written, ev.path, CAP.written) } } }
     }
     case 'commit.seen':
     case 'pr.seen': {
