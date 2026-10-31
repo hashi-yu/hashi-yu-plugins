@@ -172,18 +172,16 @@ test('a seat launch is read off the Bash command and its task id off the result'
   expect(task).toEqual([{ kind: 'seat.task', toolUseId: 'tu1', backgroundTaskId: 'bg-9' }])
 })
 
-test('a seat launch is read off the command\'s shell words: a quoted runner, workdir or prompt file, double quotes, no effort, a pipe after it, a cd before it', () => {
+test('a seat launch is read off the command\'s shell words: a quoted runner, workdir or prompt file, double quotes, effort session, a pipe after it, a cd before it; a launch short of the five runner words is none', () => {
   const seat = { mode: 'readonly', entry: 'pi:x/y', runner: 'pi', model: 'x/y', workdir: '/w', promptFile: '/w/p.txt', effort: 'high' }
   const cases: [string, typeof seat][] = [
     ["python3 '/path/seat_runner.py' readonly pi:x/y /w /w/p.txt high", seat],
     ["python3 /p/seat_runner.py readonly pi:x/y '/my project' '/my project/p.txt' high", { ...seat, workdir: '/my project', promptFile: '/my project/p.txt' }],
     ['python3 "/p q/seat_runner.py" readonly "pi:x/y" "/a \\"b\\"" "/w/\\$p.txt" "high"', { ...seat, workdir: '/a "b"', promptFile: '/w/$p.txt' }],
     ['SEAT_TIMEOUT=600 /p/seat_runner.py readonly pi:x/y /my\\ dir /w/p.txt high', { ...seat, workdir: '/my dir' }],
-    ['/p/seat_runner.py readonly pi:x/y /w /w/p.txt', { ...seat, effort: '' }],
+    ['/p/seat_runner.py readonly opencode:prov/m /w /w/p.txt session', { ...seat, entry: 'opencode:prov/m', runner: 'opencode', model: 'prov/m', effort: 'session' }],
     ['python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt high 2>&1 | tee x', seat],
-    ['python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt 2>&1 | tee x', { ...seat, effort: '' }],
     ["cd '/a b' && python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt high", seat],
-    ['python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt > /tmp/out.txt', { ...seat, effort: '' }],
   ]
   for (const [command, argv] of cases) expect(seatArgv(command), command).toEqual(argv)
   const notSeats = [
@@ -192,6 +190,9 @@ test('a seat launch is read off the command\'s shell words: a quoted runner, wor
     'python3 /p/seat_runner.py --help',
     'python3 /p/seat_runner.py readonly gpt:x /w /w/p.txt high',
     'python3 /p/seat_runner.py readonly pi:x/y /w',
+    '/p/seat_runner.py readonly pi:x/y /w /w/p.txt',
+    'python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt 2>&1 | tee x',
+    'python3 /p/seat_runner.py readonly pi:x/y /w /w/p.txt > /tmp/out.txt',
     'cat /p/not_seat_runner.py',
   ]
   for (const command of notSeats) expect(seatArgv(command), command).toBeUndefined()
@@ -199,8 +200,8 @@ test('a seat launch is read off the command\'s shell words: a quoted runner, wor
 
 test('a launch and its task id come from one reading of the command: a quoted launch is a seat with its task id, and an echo of one is neither', () => {
   const ok: ToolCallResult = { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg-9' }, text: '' }
-  const quoted = "cd '/my project' && python3 '/p/seat_runner.py' write cursor:auto '/my project' '/my project/.seat/p 1.txt' 2>&1 | tee out.log"
-  expect(callSeen({ tool: 'Bash', tool_use_id: 'tu1', command: quoted }, NOW).find(ev => ev.kind === 'seat.started')).toEqual({ kind: 'seat.started', toolUseId: 'tu1', at: NOW, parent: 'main', mode: 'write', entry: 'cursor:auto', runner: 'cursor', model: 'auto', promptFile: '/my project/.seat/p 1.txt', effort: '', origin: 'live' })
+  const quoted = "cd '/my project' && python3 '/p/seat_runner.py' write cursor:auto '/my project' '/my project/.seat/p 1.txt' session 2>&1 | tee out.log"
+  expect(callSeen({ tool: 'Bash', tool_use_id: 'tu1', command: quoted }, NOW).find(ev => ev.kind === 'seat.started')).toEqual({ kind: 'seat.started', toolUseId: 'tu1', at: NOW, parent: 'main', mode: 'write', entry: 'cursor:auto', runner: 'cursor', model: 'auto', promptFile: '/my project/.seat/p 1.txt', effort: 'session', origin: 'live' })
   expect(bashResult({ command: quoted, tool_use_id: 'tu1', agentId: undefined }, ok, NOW)).toEqual([{ kind: 'seat.task', toolUseId: 'tu1', backgroundTaskId: 'bg-9' }])
   const echo = 'echo "python3 /p/seat_runner.py write pi:x/y /w /w/p.txt high"'
   expect(callSeen({ tool: 'Bash', tool_use_id: 'tu2', command: echo }, NOW).filter(ev => ev.kind === 'seat.started')).toEqual([])

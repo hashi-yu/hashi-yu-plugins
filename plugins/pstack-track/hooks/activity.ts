@@ -408,16 +408,16 @@ const SEAT_ENTRY = /^(opencode|pi|cursor):(.+)$/
 
 /**
  * The seat runner's launch in a Bash command, read off its shell words: `seat_runner.py <write|readonly> <entry>
- * <workdir> <prompt-file> <effort>` as external-seats.md writes it, the runner at any path, effort '' when the
- * launch leaves it out. The whole contract with that plugin.
+ * <workdir> <prompt-file> <effort>` as external-seats.md writes it, the runner at any path. All five words are there,
+ * effort `session` included, since the runner refuses any other count. The whole contract with that plugin.
  */
 export function seatArgv(command: string): SeatArgv | undefined {
   for (const words of shellWords(command)) {
     const at = words.findIndex(word => word.split('/').pop() === 'seat_runner.py')
     if (at < 0) continue
-    const [mode, entry = '', workdir, promptFile, effort = ''] = words.slice(at + 1)
+    const [mode, entry = '', workdir, promptFile, effort] = words.slice(at + 1)
     const runner = SEAT_ENTRY.exec(entry)
-    if ((mode !== 'write' && mode !== 'readonly') || runner === null || workdir === undefined || promptFile === undefined) continue
+    if ((mode !== 'write' && mode !== 'readonly') || runner === null || workdir === undefined || promptFile === undefined || effort === undefined) continue
     return { mode, entry, runner: runner[1] as Seat['runner'], model: runner[2] ?? '', workdir, promptFile, effort }
   }
   return undefined
