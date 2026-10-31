@@ -141,7 +141,7 @@ test('a write counts once its result says the file changed, and live and replaye
   expect(replayed.agents[A1]?.written).toEqual(live.agents[A1]?.written)
 })
 
-test('a write to an .audit record names it as this session\'s, from main or from an agent with no card yet, and keeps it however many files follow', () => {
+test('a write to an .audit record keeps its path as this session\'s, from main or from an agent with no card yet, however many files follow', () => {
   const writes = (paths: string[], by: ActorId = 'main'): ActivityEvent[] => paths.map(path => ({ kind: 'write.seen', by, path }))
   const after = fold([
     ...writes(['/proj/.audit/mine.todo.md', '/proj/src/a.ts', '/proj/.audit/notes.md']),
@@ -149,9 +149,9 @@ test('a write to an .audit record names it as this session\'s, from main or from
     ...writes(Array.from({ length: CAP.written + 1 }, (_, i) => `/proj/src/f${i}.ts`)),
     ...writes(['/proj/.audit/mine.todo.md']),
   ])
-  expect(after.records).toEqual(['mine.todo.md', 'agent.todo.md'])
+  expect(after.records).toEqual(['/proj/.audit/mine.todo.md', '/proj/.audit/agent.todo.md'])
   const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w1', tool: 'Write', input: { file_path: '/proj/.audit/mine.todo.md', content: 'x' }, result: { filePath: '/proj/.audit/mine.todo.md' } }] }]
-  expect(fold(replay(rows, {}, NOW)).records).toEqual(['mine.todo.md'])
+  expect(fold(replay(rows, {}, NOW)).records).toEqual(['/proj/.audit/mine.todo.md'])
 })
 
 test('a rebuild counts a write only when a stored result shows it, and marks a replayed agent whose writes it could not confirm, never a live one', () => {

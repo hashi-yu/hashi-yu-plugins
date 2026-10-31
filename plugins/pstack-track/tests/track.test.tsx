@@ -583,6 +583,8 @@ test('in a folder another session also records in, the pane draws the record thi
   const before = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await screen(before))[0]).toBe(' ⏸ あなたの番  別のセッションの作業')
   await before.unmount()
+  // A record of the other one's name in a worktree is not the one in this project's .audit.
+  await $.tool.call({ tool: 'Write', file_path: '/proj/.claude/worktrees/w/.audit/theirs.todo.md', content: THEIRS, tool_use_id: 'w0' })
   await $.tool.call({ tool: 'Edit', file_path: `${AUDIT}/mine.todo.md`, old_string: '- [ ] 5.', new_string: '- [x] 5.', tool_use_id: 'w1' })
   await clock.settle()
   for (const surface of SURFACES) {
