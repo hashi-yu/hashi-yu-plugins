@@ -7,7 +7,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { NO_OPEN, board, press } from './board'
 import { draw } from './draw'
 import { ensureRebuilt, observe, readActivity } from './observe'
-import { parseTrack, shownOf } from './record'
+import { focusOf, parseTrack } from './record'
 import type { Key, Open, Track } from '../types'
 
 const PANE = 'pstack-track'
@@ -70,8 +70,8 @@ export const register: Register = on => {
     const open = await read($, openAtom)
     const now = await read($, nowAtom)
     const auditDir = await read($, auditDirAtom)
-    const track = shownOf(all)
-    const view = board({ track, others: all.filter(one => one !== track), activity, width: Math.max(MIN_COLS, e.props.bodyColumns), open, now, auditDir })
+    const { shown: track, elsewhere } = focusOf(all, activity.records, auditDir)
+    const view = board({ track, others: all.filter(one => one !== track), elsewhere, activity, width: Math.max(MIN_COLS, e.props.bodyColumns), open, now, auditDir })
     const onPress = (key: Key) =>
       void update($, openAtom, was => press(was, key, view.keys))
         // A frame key that just opened appends its block at the bottom; 'end' follows the tree as it grows.

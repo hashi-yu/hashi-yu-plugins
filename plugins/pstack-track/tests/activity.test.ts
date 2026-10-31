@@ -3,7 +3,7 @@ import type { SessionMessage, ToolCallResult } from 'claude-code'
 
 import { CAP, EMPTY, bashResult, callSeen, chipOf, modelAlias, reduce, replay, seatArgv, seatsBeside, started, writeResult } from '../hooks/activity'
 import type { ActivityEvent } from '../hooks/activity'
-import type { Activity, AgentId, ToolUseId } from '../types'
+import type { Activity, ActorId, AgentId, ToolUseId } from '../types'
 
 const NOW = new Date(2026, 9, 30, 15, 0).getTime()
 const A1 = 'a1' as AgentId
@@ -51,6 +51,30 @@ test('a resumed start reopens a done card and its next end closes it, while a pl
   const closed = fold([again], reopened)
   expect(closed.agents[A1]?.run).toMatchObject({ state: 'done', report: '直した' })
   expect(fold([end, start]).agents[A1]?.run.state).toBe('done')
+})
+
+test('an agent\'s write and call recorded before its start still reach its card, in any order and through a stub its end made first', () => {
+  const call: ActivityEvent = { kind: 'call.seen', toolUseId: 'w1' as ToolUseId, at: NOW + 2000, by: A1, tool: 'Write', text: 'Write /w/a.ts' }
+  const write: ActivityEvent = { kind: 'write.seen', by: A1, path: '/w/a.ts' }
+  const inOrder = fold([start, call, write])
+  expect(inOrder.agents[A1]).toMatchObject({ written: ['/w/a.ts'], lastCall: { at: NOW + 2000, text: 'Write /w/a.ts' } })
+  for (const order of permutations([start, call, write])) expect(fold(order), order.map(ev => ev.kind).join(' ')).toEqual(inOrder)
+  expect(fold([write, call, end, start]).agents[A1]).toMatchObject({ written: ['/w/a.ts'], lastCall: { at: NOW + 2000, text: 'Write /w/a.ts' }, run: { state: 'done' } })
+})
+
+test('the earlier run\'s end recorded after the resumed start leaves the resumed run going, as in order, and that run\'s own end closes it', () => {
+  const inOrder = fold([start, end, resumed])
+  expect(inOrder.agents[A1]?.run).toEqual({ state: 'running' })
+  expect(fold([start, resumed, end])).toEqual(inOrder)
+  expect(fold([start, resumed, end, end2]).agents[A1]?.run).toMatchObject({ state: 'done', report: '直した' })
+})
+
+test('writes and calls by agents that never get a card (a workflow agent, a teammate, a refused launch) draw no card, and only the latest few are kept', () => {
+  const ids = Array.from({ length: 30 }, (_, i) => `w${i}` as AgentId)
+  const after = fold(ids.flatMap((id): ActivityEvent[] => [{ kind: 'write.seen', by: id, path: `/w/${id}.ts` }, { kind: 'call.seen', toolUseId: `c-${id}` as ToolUseId, at: NOW, by: id, tool: 'Write', text: `Write /w/${id}.ts` }]))
+  expect(after.agents).toEqual({})
+  expect(fold([{ ...start, agentId: ids[29]! }], after).agents[ids[29]!]?.written).toEqual(['/w/w29.ts'])
+  expect(fold([{ ...start, agentId: ids[0]! }], after).agents[ids[0]!]?.written).toEqual([])
 })
 
 test('a live start of a launch the rebuild already replayed as done makes it run, in either order, and its live end still closes it', () => {
@@ -115,6 +139,19 @@ test('a write counts once its result says the file changed, and live and replaye
   const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'tu1', tool: 'Agent', input: { description: '表を埋める', prompt: 'p', subagent_type: 'pstack:poteto-agent' }, agentId: 'a1', result: { status: 'completed', agentId: 'a1', content: [] } }] }]
   const replayed = fold(replay(rows, { a1: [{ role: 'assistant', text: '', toolUses: used }] }, NOW))
   expect(replayed.agents[A1]?.written).toEqual(live.agents[A1]?.written)
+})
+
+test('a write to an .audit record keeps its path as this session\'s, from main or from an agent with no card yet, however many files follow', () => {
+  const writes = (paths: string[], by: ActorId = 'main'): ActivityEvent[] => paths.map(path => ({ kind: 'write.seen', by, path }))
+  const after = fold([
+    ...writes(['/proj/.audit/mine.todo.md', '/proj/src/a.ts', '/proj/.audit/notes.md']),
+    ...writes(['/proj/.audit/agent.todo.md'], A1),
+    ...writes(Array.from({ length: CAP.written + 1 }, (_, i) => `/proj/src/f${i}.ts`)),
+    ...writes(['/proj/.audit/mine.todo.md']),
+  ])
+  expect(after.records).toEqual(['/proj/.audit/mine.todo.md', '/proj/.audit/agent.todo.md'])
+  const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w1', tool: 'Write', input: { file_path: '/proj/.audit/mine.todo.md', content: 'x' }, result: { filePath: '/proj/.audit/mine.todo.md' } }] }]
+  expect(fold(replay(rows, {}, NOW)).records).toEqual(['/proj/.audit/mine.todo.md'])
 })
 
 test('a rebuild counts a write only when a stored result shows it, and marks a replayed agent whose writes it could not confirm, never a live one', () => {
@@ -260,11 +297,11 @@ test('commits, PRs and skills are kept once per tool call and capped at the newe
   expect(fold([skill, skill]).skills).toHaveLength(1)
 })
 
-test('a main turn flips working, and a call by an agent the board does not know is dropped', () => {
+test('a main turn flips working, and a call by an agent the board does not know makes no card', () => {
   const on = fold([{ kind: 'main.turn', at: NOW, working: true }])
   expect(on.main).toMatchObject({ working: true, since: NOW })
   const ghost: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'nobody' as AgentId, tool: 'Bash', text: 'Bash ls' }
-  expect(fold([ghost], on)).toEqual(on)
+  expect(fold([ghost], on)).toMatchObject({ agents: {}, main: on.main })
   const mine: ActivityEvent = { kind: 'call.seen', toolUseId: TU1, at: NOW, by: 'main', tool: 'Write', text: 'Write a.ts' }
   expect(fold([mine, mine], on).main).toMatchObject({ lastCall: { at: NOW, text: 'Write a.ts' }, calls: [{ toolUseId: TU1, at: NOW, tool: 'Write', text: 'Write a.ts' }], written: [] })
 })

@@ -11,7 +11,7 @@ import type { Activity, ToolUseId } from '../types'
 
 // The engine's load-time scan lists each module's reads and writes, so the atom and every read() and update() on it
 // stay in this file; the render reads it through readActivity().
-const activityAtom = atom({ plugin: 'pstack-track', key: 'activity' } as const, EMPTY, { shape: 'activity-2' })
+const activityAtom = atom({ plugin: 'pstack-track', key: 'activity' } as const, EMPTY, { shape: 'activity-3' })
 
 // A function declaration, not an arrow: the scan follows $ across an import only into one of these.
 export function readActivity($: EngineInterface): Promise<Activity> {

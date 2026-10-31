@@ -35,6 +35,8 @@ export const TWO_ROUNDS = `# 作業の見える化 /track の試作 (Prototype p
 - [ ] Operator: 詳しい表示を見て判断する
 `
 
+export const THEIRS = TWO_ROUNDS.replace('# 作業の見える化 /track の試作', '# 別のセッションの作業')
+
 export const NOTED = TWO_ROUNDS.replace('- [x] 日本語の見出しと凡例を足す', '- [x] 日本語の見出しと凡例を足す\n  見出しは「いま」と「次」にした')
 export const THREE_ROUNDS = `${NOTED}
 ### 第 3 回 12:20

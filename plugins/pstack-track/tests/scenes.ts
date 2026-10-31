@@ -7,7 +7,7 @@ import { NO_OPEN } from '../hooks/board'
 import type { BoardInput } from '../hooks/board'
 import { parseTrack } from '../hooks/record'
 import type { Activity, AgentId, Open, ToolUseId, Track } from '../types'
-import { ARENA, FEATURE, FEATURE_DONE, NOW, NO_ROUNDS, STOPPED_TWO_ROUNDS, THREE_ROUNDS, TWO_ROUNDS, record } from './fixtures'
+import { ARENA, FEATURE, FEATURE_DONE, NOW, NO_ROUNDS, STOPPED_TWO_ROUNDS, THEIRS, THREE_ROUNDS, TWO_ROUNDS, record } from './fixtures'
 
 export const parse = (name: string, text: string, mtime = NOW - 120_000): Track => parseTrack(name, text, mtime)!
 const fold = (events: readonly ActivityEvent[]) => events.reduce(reduce, EMPTY)
@@ -58,7 +58,9 @@ const REPLAYED = fold([
   { kind: 'rebuilt', at: NOW, rows: 40, agents: 1, nestedDenied: 1 },
 ])
 
-export type Scene = { name: string; track: Track | undefined; others: Track[]; activity: Activity }
+export type Scene = { name: string; track: Track | undefined; others: Track[]; elsewhere?: Track[]; activity: Activity }
+
+const THEIRS_TRACK = parse('theirs.todo.md', THEIRS, NOW - 12 * 60_000)
 
 export const SCENES: readonly Scene[] = [
   { name: 'empty', track: undefined, others: [], activity: IDLE_EMPTY },
@@ -68,7 +70,8 @@ export const SCENES: readonly Scene[] = [
   { name: 'three rounds working', track: parse('t.todo.md', THREE_ROUNDS), others: [], activity: WORKING },
   { name: 'no rounds replayed', track: parse('n.todo.md', NO_ROUNDS), others: [], activity: REPLAYED },
   { name: 'arena', track: parse('a.todo.md', ARENA), others: [], activity: BUSY },
-  { name: 'stopped shown', track: parse('s.todo.md', STOPPED_TWO_ROUNDS), others: [], activity: IDLE_EMPTY },
+  { name: 'another session', track: parse('f.todo.md', FEATURE), others: [THEIRS_TRACK], elsewhere: [THEIRS_TRACK], activity: WORKING },
+  { name: 'nothing in progress', track: undefined, others: [parse('d.todo.md', record('済んだ調べもの', '2026-10-27 09:00'), NOW - 60_000), parse('s.todo.md', STOPPED_TWO_ROUNDS)], activity: IDLE_EMPTY },
 ]
 
-export const input = (scene: Scene, width: number, open: Open = NO_OPEN): BoardInput => ({ track: scene.track, others: scene.others, activity: scene.activity, width, open, now: NOW, auditDir: '/proj/.audit' })
+export const input = (scene: Scene, width: number, open: Open = NO_OPEN): BoardInput => ({ track: scene.track, others: scene.others, elsewhere: scene.elsewhere ?? [], activity: scene.activity, width, open, now: NOW, auditDir: '/proj/.audit' })

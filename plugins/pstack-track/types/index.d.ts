@@ -106,6 +106,10 @@ export type Main = {
   written: string[]
 }
 
+/** What an agent did before its card existed: a write or a call recorded ahead of its start. The card its start or its
+ *  end makes takes it; an agent that never gets a card (a workflow agent, a teammate) is never drawn. */
+export type Held = { written: string[]; lastCall: { at: Ms; text: string } | null }
+
 /** What tool.call Agent knew before agent.spawn answered. Kept until the spawn joins it, or dropped after PENDING_TTL_MS. */
 export type PendingSpawn = { at: Ms | null; parent: ActorId; effort: Effort | null; requestedModel: string | null; description: string; prompt: string }
 export type Rebuilt = { at: Ms; rows: number; agents: number; nestedDenied: number }
@@ -113,10 +117,15 @@ export type Rebuilt = { at: Ms; rows: number; agents: number; nestedDenied: numb
 export type Activity = {
   agents: Record<AgentId, AgentCard>
   pending: Record<ToolUseId, PendingSpawn>
+  /** Kept for CAP.held agents at most, the oldest dropped first. */
+  held: Record<AgentId, Held>
   seats: Record<ToolUseId, Seat>
   changes: Change[]
   skills: SkillUse[]
   main: Main
+  /** The paths of the .audit records this session wrote, main's and every agent's, in the order first written. The
+   *  pane draws one of these before another session's. */
+  records: string[]
   /** Set once a transcript replay ran; the 済み head shows 復元 while a replayed card is on the board. */
   rebuilt: Rebuilt | null
 }
@@ -131,6 +140,7 @@ export type FrameKey =
   | `round:${number}`
   | `task:${number}:${number}`
   | 'decisions'
+  | 'elsewhere'
   | 'activity'
   | `agent:${string}`
   | `seats:${string}`

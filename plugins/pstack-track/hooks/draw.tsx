@@ -16,8 +16,8 @@ import type { BoxProps, ButtonProps, ElementConstructor, RenderSurface, SvgProps
 
 import { HLINE, ICON, LOUD, VLINE, badge, chip, chipWidth, dots, iconOf, outline, seat, strip, tag } from './art'
 import type { Art } from './art'
-import { MAX_MARKS, TASK_MARK, buttonId, footerText, paint } from './board'
-import type { Bar, Board, Card, Column, Count, Detail, Divider, Footer, Frame, Line, PressKey, Run, Style, TaskList, Title, View } from './board'
+import { MAX_MARKS, TASK_MARK, buttonId, elsewhereText, footerText, paint } from './board'
+import type { Bar, Board, Card, Column, Count, Detail, Divider, Elsewhere, Footer, Frame, Line, PressKey, Run, Style, TaskList, Title, View } from './board'
 import { cols } from './cells'
 import type { Key } from '../types'
 
@@ -245,11 +245,15 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
 
   /** ⏸ あなたの番 is the ⏸ bars and the words over the amber badge; ▶ otherwise. */
   const title = (t: Title) =>
-    row([
-      t.waiting ? over(badge('あなたの番'), row([img(LOUD.bars), text('あなたの番', { color: 'inverseText', weight: 'semibold' })])) : img(ICON['▶']),
-      ...(t.mark === null ? [] : [img(ICON[t.mark === 'done' ? '✔' : '✕'])]),
-      t.key === null ? text(t.text, { dimColor: true }) : cut(button('task@title', 'task', t.text, { wrap: 'truncate-end', weight: 'semibold' })),
-    ])
+    t.key === null
+      ? row([text(t.text, { dimColor: true })])
+      : row([
+          t.status === 'waiting' ? over(badge('あなたの番'), row([img(LOUD.bars), text('あなたの番', { color: 'inverseText', weight: 'semibold' })])) : img(ICON['▶']),
+          cut(button('task@title', 'task', t.text, { wrap: 'truncate-end', weight: 'semibold' })),
+        ])
+
+  /** One Button holding the line's words, as on the terminal, cut with … where the row ends. */
+  const elsewhere = (e: Elsewhere) => row([cut(button('elsewhere', 'elsewhere', `▷ ${elsewhereText(e.n)}  ${e.title}  ${e.age}分前`, { wrap: 'truncate-end', dim: true }))])
 
   /** The playbook, then one column per step: its strip over its name, both as wide as the name and centred. A column
    *  grows by its name's cell count, so the steps keep the spacing the terminal gives them. A narrow pane takes room
@@ -433,6 +437,7 @@ function boxes(view: View, { Box, Text, Button, Svg }: Ui, pressFor: Press): Ret
   return (
     <Box flexDirection="column" gap="xs">
       {title(view.title)}
+      {view.elsewhere === null ? [] : [elsewhere(view.elsewhere)]}
       {view.bar === null ? [] : [bar(view.bar)]}
       {view.list === null ? [] : [list(view.list)]}
       {divider(view.divider)}

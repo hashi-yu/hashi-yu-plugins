@@ -31,14 +31,15 @@ const tasksOf = (track: Track) => track.rounds.flatMap(round => round.tasks)
 /** Not cancelled, and a step or a task still open. */
 export const isActive = (track: Track) => track.cancelled === null && (cursorOf(track) >= 0 || tasksOf(track).some(task => !task.done))
 
-export function focusOf(all: Track[]): Track | undefined {
-  return all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
-}
-
-/** The record the board draws: the newest active one, else the newest of all, so a finished or stopped task still
- *  shows what it did until the next one starts. */
-export function shownOf(all: Track[]): Track | undefined {
-  return focusOf(all) ?? [...all].sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
+/** What the top half draws. shown is the newest active record this session wrote, and none once all of those are
+ *  finished or stopped, so another session's task never reads as this one's. With no record written by this session,
+ *  it is the newest active record of all. elsewhere is every other active record this session did not write, newest
+ *  first. A record is this session's when it wrote that path in auditDir, so one of the same name in a worktree is not. */
+export function focusOf(all: Track[], wrote: readonly string[], auditDir: string): { shown: Track | undefined; elsewhere: Track[] } {
+  const active = all.filter(isActive).sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const ours = (track: Track) => wrote.includes(`${auditDir}/${track.file}`)
+  const shown = all.some(ours) ? active.find(ours) : active[0]
+  return { shown, elsewhere: active.filter(track => track !== shown && !ours(track)) }
 }
 
 const KNOWN = new Map(Object.keys(WORKFLOWS).map(name => [name.toLowerCase(), name]))

@@ -55,10 +55,12 @@ export type Frame = {
 }
 
 export type BoardInput = {
-  /** The record the board draws; undefined draws the empty state. */
+  /** The record in progress the board draws; undefined when none is, and then others holds every record. */
   track: Track | undefined
-  /** Every other record, for ▸ ほかのタスク N and its block. */
+  /** Every record but track, for ▸ ほかのタスク N and its block. */
   others: Track[]
+  /** The active records another session wrote, newest first, for the line under the title. */
+  elsewhere: Track[]
   activity: Activity
   /** Already floored at 40 by the caller. */
   width: number
@@ -70,17 +72,13 @@ export type BoardInput = {
 
 // ---- The view. --------------------------------------------------------------------------------------------------------------
 
-export type Title = {
-  /** ⏸ あなたの番 when nobody works, ▶ otherwise. */
-  waiting: boolean
-  /** ✔ once the record is finished, ✕ once it was stopped, none while it runs or when there is no record. */
-  mark: 'done' | 'cancelled' | null
-  /** The record's title, or where the board looked when there is none. */
-  text: string
-  style: 'bold' | 'cancel' | 'dim'
-  /** 'task' when there is a record to open. */
-  key: 'task' | null
-}
+/** The record's title after whose turn it is: ⏸ あなたの番 when nobody works, ▶ otherwise. With no record in progress,
+ *  what the board found instead, and no turn, since no task waits on the owner. */
+export type Title = { status: 'waiting' | 'running'; text: string; key: 'task' } | { status: null; text: string; key: null }
+
+/** The line under the title while another session's record is active: how many, the newest one's title, and the
+ *  minutes since it changed, which tell a session at work from a record left open. */
+export type Elsewhere = { n: number; title: string; age: number }
 
 export type BarStep = { key: `step:${number}`; name: string; state: StepState }
 /** The playbook and its steps; null when the record has no steps. The playbook is '' when the record names none. */
@@ -152,6 +150,7 @@ export type View = {
   /** The frame keys drawn this time. press() treats these in replace mode and every other key in place. */
   keys: ReadonlySet<Key>
   title: Title
+  elsewhere: Elsewhere | null
   bar: Bar | null
   list: TaskList | null
   divider: Divider | null
@@ -183,9 +182,11 @@ const STEP_GLYPH: Record<StepState, [string, Style]> = { done: ['✓', 'done'], 
 export const TASK_MARK: Record<TaskState, [string, Style]> = { done: ['✓', 'done'], answered: ['✓', 'done'], now: ['◉', 'now'], plan: ['◷', 'todo'], ask: ['⏸', 'label'], cancelled: ['✕', 'cancel'] }
 
 export function board(input: BoardInput): View {
-  const { track, activity, others, width, now } = input
+  const { track, activity, others, elsewhere, width, now } = input
+  const newest = elsewhere[0]
   const parts: Parts = {
     title: titleOf(input),
+    elsewhere: newest === undefined ? null : { n: elsewhere.length, title: newest.title, age: minutes(newest.mtimeMs, now) },
     bar: track === undefined ? null : barOf(track),
     list: track === undefined ? null : listOf(track, activity, now),
     divider: track === undefined ? null : { started: when(track.startedAt, now), elapsed: minutes(track.startedAt, now) },
@@ -232,6 +233,9 @@ export const frameText = (frame: Frame): string[] => frame.lines.map(line => lin
 
 const isKey = (key: PressKey): key is Key => key !== 'close'
 
+/** The words of the line under the title, shared by both paintings and the detail label. */
+export const elsewhereText = (n: number) => `別のセッションが進行中${n > 1 ? ` ${n}` : ''}`
+
 /** The text of the footer's three press items, shared by both paintings and the detail label. */
 export const footerText = (footer: Footer) => ({
   history: `▸ ほかのタスク ${footer.others}`,
@@ -248,11 +252,9 @@ export const taskTextStyle = (task: TaskRow): Style => (task.loud ? 'askText' : 
 // ---- Building the view. ------------------------------------------------------------------------------------------------------
 
 function titleOf(input: BoardInput): Title {
-  const { track, activity, auditDir } = input
-  const waiting = isWaiting(activity)
-  if (track === undefined) return { waiting, mark: null, text: `◇ ${auditDir} に作業の記録 (*.todo.md) がありません`, style: 'dim', key: null }
-  const cancelled = track.cancelled !== null
-  return { waiting, mark: isActive(track) ? null : cancelled ? 'cancelled' : 'done', text: track.title, style: cancelled ? 'cancel' : 'bold', key: 'task' }
+  const { track, others, activity, auditDir } = input
+  if (track === undefined) return { status: null, text: others.length > 0 ? '◇ 何もない  進んでいる作業はない' : `◇ ${auditDir} に作業の記録 (*.todo.md) がありません`, key: null }
+  return { status: isWaiting(activity) ? 'waiting' : 'running', text: track.title, key: 'task' }
 }
 
 function barOf(track: Track): Bar | null {
@@ -315,6 +317,7 @@ function boardOf(activity: Activity): Board {
 function keysOf(parts: Parts): Set<Key> {
   const out = new Set<Key>()
   if (parts.title.key !== null) out.add(parts.title.key)
+  if (parts.elsewhere !== null) out.add('elsewhere')
   if (parts.bar !== null) {
     out.add('steps')
     for (const step of parts.bar.steps) out.add(step.key)
@@ -354,6 +357,7 @@ function labelFor(parts: Parts, key: Key): string {
   if (key === 'steps') return bar === null || bar.playbook === '' ? '段' : `${bar.playbook} の段`
   if (key === 'rounds') return `第 ${list?.round ?? 0} 回のやること`
   if (key === 'rebuilt') return '復元'
+  if (key === 'elsewhere') return elsewhereText(parts.elsewhere?.n ?? 0)
   if (key === 'legend') return '記号'
   if (key === 'history') return footerText(footer).history
   if (key === 'decisions') return footerText(footer).decisions
@@ -374,16 +378,19 @@ function labelFor(parts: Parts, key: Key): string {
 /** The view as the terminal's lines: the prototype's width rules, every line at most view.width cells. */
 export function paint(view: View): Frame {
   const W = view.width
-  const lines: Line[] = [paintTitle(view.title), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), ...paintFooter(view.footer, W)]
+  const lines: Line[] = [paintTitle(view.title), ...paintElsewhere(view.elsewhere), ...paintBar(view.bar, W), ...paintList(view.list, W), paintDivider(view.divider, W), ...paintBoard(view.board, W), L([R(view.legend, 'faint', 'legend', 'legend')]), ...paintFooter(view.footer, W)]
   return { lines: paintDetail(lines, view.detail, W), keys: view.keys }
 }
 
 function paintTitle(title: Title): Line {
-  const key = title.key ?? undefined
-  const status = title.waiting ? [R(' ⏸ あなたの番 ', 'loud', key, 'title'), R(' ', 'text', key, 'title')] : [R('▶ ', 'run', key, 'title')]
-  if (title.key === null) return L([...status, F(title.text, title.style)])
-  const mark = title.mark === null ? [] : title.mark === 'cancelled' ? [R('✕ ', 'cancel', 'task', 'title')] : [R('✔ ', 'done', 'task', 'title')]
-  return L([...status, ...mark, F(title.text, title.style, 'task', 'title')], 'task')
+  if (title.key === null) return L([F(title.text, 'dim')])
+  const status = title.status === 'waiting' ? [R(' ⏸ あなたの番 ', 'loud', 'task', 'title'), R(' ', 'text', 'task', 'title')] : [R('▶ ', 'run', 'task', 'title')]
+  return L([...status, F(title.text, 'bold', 'task', 'title')], 'task')
+}
+
+function paintElsewhere(elsewhere: Elsewhere | null): Line[] {
+  if (elsewhere === null) return []
+  return [L([R('▷ ', 'todo'), R(`${elsewhereText(elsewhere.n)}  `, 'dim'), F(elsewhere.title, 'text'), R(`  ${elsewhere.age}分前`, 'faint')], 'elsewhere')]
 }
 
 /** The step bar and every step's name under its segment. A segment is as wide as its name, grows with the pane up
@@ -567,11 +574,48 @@ const foldLines = (text: string, w: number, style: Style, lead = ''): Line[] =>
 const TOOL_JA: Record<string, string> = { Agent: '起動', Bash: 'コマンド', Skill: 'skill', Write: '書いた', Edit: '書いた', NotebookEdit: '書いた', AskUserQuestion: '質問' }
 const REASON_JA = { aborted: '中断された', refusal: '拒否された', error: 'エラーで終わった', unknown: '終わりを聞いていない (記録から)' } as const
 
+/** What a record is about: its playbook, its request and purpose, and why it stopped. */
+const aboutLines = (track: Track, w: number): Line[] => [
+  track.workflow === '?' ? L([R('playbook 不明', 'na'), R('  見出しの括弧に playbook か skill の名がない', 'faint')]) : L([R(track.workflow, 'label'), R(`  /track の呼び名 ${workflowName(track.workflow)}`, 'dim')]),
+  ...foldLines(WORKFLOWS[track.workflow]?.summary ?? '', w, 'faint', '  '),
+  ...foldLines(track.request, w, 'text', '依頼 '),
+  ...foldLines(track.purpose, w, 'text', '目的 '),
+  ...(track.cancelled !== null ? foldLines(track.cancelled, w, 'cancel', '中止 ') : []),
+]
+
+/** A record of ほかのタスク opened in place, all of it, since it is the one place left to read a finished or stopped
+ *  record: what it is about, its decisions, its steps and their notes, and every round with its tasks and their notes. */
+function recordLines(track: Track, w: number, now: Ms): Line[] {
+  const latest = latestRound(track)
+  const states = taskStates(track)
+  const taskLines = (round: Round, task: Task, i: number): Line[] => {
+    const state: TaskState = round === latest ? states[i]! : task.done ? 'done' : track.cancelled !== null ? 'cancelled' : 'plan'
+    const [glyph, style] = TASK_MARK[state]
+    const head = [R(`${glyph} `, style), ...(task.ask ? [R('あなた ', 'label')] : [])]
+    const text = fold(task.text, w - runsCols(head)).map((line, n) => L([...(n === 0 ? head : [R(' '.repeat(runsCols(head)))]), R(line, state === 'cancelled' ? 'cancel' : 'dim')]))
+    return [...text, ...foldLines(task.note, w, 'faint', '  メモ ')]
+  }
+  return [
+    ...foldLines(track.title, w, track.cancelled !== null ? 'cancel' : 'bold'),
+    ...foldLines(`.audit/${track.file}  ${ago(track.mtimeMs, now)}に更新`, w, 'dim', '記録 '),
+    ...aboutLines(track, w),
+    ...foldLines(track.decisions.join(' · '), w, 'text', '決めたこと '),
+    ...foldLines(track.steps.map((step, i) => `${STEP_GLYPH[step.state][0]}${stepInfo(track.workflow, i).short}`).join(' '), w, 'dim', '段 '),
+    ...track.steps.flatMap((step, i) => foldLines(step.note, w, 'faint', `  ${i + 1} ${stepInfo(track.workflow, i).short} `)),
+    ...track.rounds.flatMap(round => [
+      L([R(`第 ${round.n} 回 `, 'dim'), R(when(round.at, now), 'faint'), R(`  やること ${round.tasks.filter(task => task.done).length}/${round.tasks.length}`, 'dim')]),
+      ...foldLines(round.request, w, 'text', '依頼 '),
+      ...foldLines(round.purpose, w, 'text', '目的 '),
+      ...round.tasks.flatMap((task, i) => taskLines(round, task, i)),
+    ]),
+  ]
+}
+
 const actorName = (activity: Activity, id: ActorId): string => (id === 'main' ? 'main' : (activity.agents[id] !== undefined ? chipOf(activity.agents[id]!) : id.slice(0, 7)))
 const stateWord = (running: boolean) => (running ? '動いている' : '済み')
 
 function details(input: BoardInput): Registry {
-  const { track, others, activity, now } = input
+  const { track, others, elsewhere, activity, now } = input
   const reg: Registry = {}
   const taskRow = (round: Round, task: Task, i: number) =>
     L([R(task.done ? '✓ ' : '□ ', task.done ? 'done' : 'todo'), ...(task.ask ? [R('あなた ', 'label')] : []), F(task.text, 'dim')], `task:${round.n}:${i}`)
@@ -583,15 +627,7 @@ function details(input: BoardInput): Registry {
 
   if (track !== undefined) {
     const latest = latestRound(track)
-    reg.task = w => [
-      ...foldLines(track.title, w, 'bold'),
-      L([R('記録 ', 'dim'), R(`.audit/${track.file}`, 'dim')]),
-      track.workflow === '?' ? L([R('playbook 不明', 'na'), R('  見出しの括弧に playbook か skill の名がない', 'faint')]) : L([R(track.workflow, 'label'), R(`  /track の呼び名 ${workflowName(track.workflow)}`, 'dim')]),
-      ...foldLines(WORKFLOWS[track.workflow]?.summary ?? '', w, 'faint', '  '),
-      ...foldLines(track.request, w, 'text', '依頼 '),
-      ...foldLines(track.purpose, w, 'text', '目的 '),
-      ...(track.cancelled !== null ? foldLines(track.cancelled, w, 'cancel', '中止 ') : []),
-    ]
+    reg.task = w => [...foldLines(track.title, w, 'bold'), L([R('記録 ', 'dim'), R(`.audit/${track.file}`, 'dim')]), ...aboutLines(track, w)]
     reg.steps = w => [
       L([R(`${track.workflow} の段`, 'bold'), R('  Claude の記録', 'label')]),
       ...track.steps.map((step, i) => {
@@ -667,14 +703,16 @@ function details(input: BoardInput): Registry {
   const older = byStart.filter(one => !shownHistory.includes(one))
   const historyRow = (one: Track) => {
     const [glyph, style]: [string, Style] = one.cancelled !== null ? ['✕ ', 'cancel'] : isActive(one) ? ['▷ ', 'todo'] : ['✓ ', 'done']
-    return L([R(glyph, style), R(`${when(one.startedAt, now)} `, 'faint'), F(one.title, one.cancelled !== null ? 'cancel' : 'dim'), R(` ${one.cancelled !== null ? '中止' : workflowName(one.workflow)}`, 'faint')])
+    return L([R(glyph, style), R(`${when(one.startedAt, now)} `, 'faint'), F(one.title, one.cancelled !== null ? 'cancel' : 'dim'), R(` ${one.cancelled !== null ? '中止' : workflowName(one.workflow)}`, 'faint')], `history/${one.file}`)
   }
+  for (const one of others) reg[`history/${one.file}`] = w => recordLines(one, w, now)
   reg.history = () => [
     L([R('ほかのタスク', 'bold'), R(`  ${others.length} 件 (開始した順)`, 'dim')]),
     ...(others.length === 0 ? [L([R('ほかの記録はない', 'faint')])] : shownHistory.map(historyRow)),
     ...(older.length > 0 ? [L([R(`▸ 以前の記録 ${older.length} 件`, 'press'), R(older.some(one => one.cancelled !== null) ? ` (中止 ${older.filter(one => one.cancelled !== null).length})` : '', 'dim')], 'history/older')] : []),
   ]
   reg['history/older'] = () => older.map(historyRow)
+  reg.elsewhere = () => [L([R('別のセッションの記録', 'bold'), R(`  進行中 ${elsewhere.length} 件 (新しい順)`, 'dim')]), ...elsewhere.map(historyRow)]
 
   reg.legend = w => [
     L([R('記号', 'bold')]),
@@ -682,7 +720,7 @@ function details(input: BoardInput): Registry {
     L([R('          ⏸ あなたの番  ✕ 中止で残った', 'dim')]),
     L([R('段の帯    █ 済み  ▒⊘▒ 省いた  █ いま (白)  ░ これから', 'dim')]),
     L([R('板        ▮ 数  ◆ commit  ▲ PR  ● skill  ◇ 外部席  └ 親の下で起動', 'dim')]),
-    L([R(' ⏸ あなたの番 ', 'loud'), R(' 強い色はこれだけ。Claude もエージェントも動いていないとき', 'dim')]),
+    L([R(' ⏸ あなたの番 ', 'loud'), R(' 強い色はこれだけ。記録が進んでいて、誰も動いていないとき', 'dim')]),
     ...fold('「Claude の記録」は Claude が .audit に書いた計画。印は遅れて付くことがあるので、「記録 N分前」と見比べる。', w).map(text => L([R(text, 'dim')])),
     L([R('札や行を押すと下に詳しく開き、もう一度押すと閉じる', 'dim')]),
     L([R('▸ pstack の言葉', 'press')], 'legend/glossary'),

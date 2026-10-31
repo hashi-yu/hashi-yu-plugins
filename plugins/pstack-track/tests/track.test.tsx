@@ -6,7 +6,7 @@ import { NESTED_LIMIT } from '../hooks/activity'
 import { CSS, est } from '../hooks/art'
 import { LEGEND } from '../hooks/board'
 import { cols } from '../hooks/cells'
-import { ARENA, FEATURE, FEATURE_STEPS, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, TWO_ROUNDS, playbook, record } from './fixtures'
+import { ARENA, FEATURE, FEATURE_STEPS, NOW, NO_ROUNDS, REFACTORING, STOPPED_NO_ROUNDS, STOPPED_TWO_ROUNDS, SWARM, THEIRS, TWO_ROUNDS, playbook, record } from './fixtures'
 
 const ROOT = '/proj'
 const AUDIT = `${ROOT}/.audit`
@@ -558,21 +558,43 @@ test('after claude --continue the past comes back even when live work is recorde
   await ui.unmount()
 })
 
-test('a stopped record alone is shown struck with ✕ on its open tasks, and beside an active one it moves to ほかのタスク, on terminal and desktop', async ($, on) => {
-  world(on, { 'picker.todo.md': STOPPED_NO_ROUNDS })
+test('with only finished and stopped records the title says 何もない with no あなたの番, no step bar and no task list, and ほかのタスク opens each record, on terminal and desktop', async ($, on) => {
+  world(on, { 'done.todo.md': record('済んだ調べもの', '2026-10-27 09:00'), 'picker.todo.md': STOPPED_NO_ROUNDS })
   await openTrack($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const terminal = surface === 'terminal'
-    expect((await screen(ui))[0]).toBe(terminal ? ' ⏸ あなたの番  ✕ 外部モデルを選択式にできるかの調査' : '⏸あなたの番✕外部モデルを選択式にできるかの調査')
-    // The terminal strikes the title through; a native button drops that, so on desktop the ✕ icon before it carries the state.
-    if (terminal) expect((await ui.find({ type: 'Text', text: /^外部モデルを選択式にできるかの調査$/ }))?.props.strikethrough).toBe(true)
-    else {
-      const title = (((await ui.drawn()) as unknown as Drawn).children ?? [])[0]
-      expect(walk(title).filter(one => one.type === 'Svg').map(one => one.props.alt)).toEqual(['あなたの番', '⏸', '✕'])
-      expect(await ui.find({ type: 'Text', text: /✕/ })).toBeUndefined()
-    }
-    expect(await row(ui, /各クライアント/)).toBe(terminal ? ' ✕ 各クライアントのモデル一覧を数える' : '✕各クライアントのモデル一覧を数える')
+    const lines = await screen(ui)
+    expect(lines[0]).toBe('◇ 何もない  進んでいる作業はない')
+    expect(lines.filter(line => line.includes('あなたの番'))).toEqual([])
+    for (const key of ['task@title', 'rounds@head', 'steps@tail', 'step:1@name']) expect(await ui.find({ key }), `${surface} ${key}`).toBeUndefined()
+    await ui.press({ key: 'history@foot' })
+    expect(await row(ui, /済んだ調べもの/)).toMatch(/^✓ ?09:00 ?済んだ調べもの ?調査$/)
+    await ui.press({ key: 'history/picker.todo.md' })
+    expect(await row(ui, /^│ ?中止/)).toMatch(/^│ ?中止 ?README の手順に切り替えた \(readme-setup\)$/)
+    expect(await row(ui, /各クライアント/)).toMatch(/^│ ?✕ ?各クライアントのモデル一覧を数える$/)
+    await ui.press({ key: 'history@foot' })
+    await ui.unmount()
+  }
+})
+
+test('in a folder another session also records in, the pane draws the record this session wrote and names the other one under the title, on terminal and desktop', async ($, on) => {
+  const { clock } = world(on, { 'theirs.todo.md': THEIRS, 'mine.todo.md': FEATURE })
+  await openTrack($)
+  const before = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await screen(before))[0]).toBe(' ⏸ あなたの番  別のセッションの作業')
+  await before.unmount()
+  // A record of the other one's name in a worktree is not the one in this project's .audit.
+  await $.tool.call({ tool: 'Write', file_path: '/proj/.claude/worktrees/w/.audit/theirs.todo.md', content: THEIRS, tool_use_id: 'w0' })
+  await $.tool.call({ tool: 'Edit', file_path: `${AUDIT}/mine.todo.md`, old_string: '- [ ] 5.', new_string: '- [x] 5.', tool_use_id: 'w1' })
+  await clock.settle()
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const lines = await screen(ui)
+    expect(lines[0]).toMatch(surface === 'terminal' ? /^ ⏸ あなたの番  細い幅のペイン/ : /^⏸あなたの番細い幅のペイン/)
+    expect(lines[1]).toBe('▷ 別のセッションが進行中  別のセッションの作業  0分前')
+    await ui.press({ key: 'elsewhere' })
+    expect(await row(ui, /^▷ ?12:02/)).toMatch(/^▷ ?12:02 ?別のセッションの作業 ?試作$/)
+    await ui.press({ key: 'elsewhere' })
     await ui.unmount()
   }
 })
@@ -652,9 +674,10 @@ test('skill records draw their phases as step names under the bar, and the task 
   await clock.advance(TICK_MS)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await screen(ui))[0]).toBe(' ⏸ あなたの番  表の読み込みを分ける')
-  expect((await screen(ui))[2]?.replace(/\s+/g, ' ').trim()).toBe('固定 構造 目標 削除 移行 確認 評価 整理')
+  expect((await screen(ui))[1]).toBe('▷ 別のセッションが進行中  TODO コメントを数える  0分前')
+  expect((await screen(ui))[3]?.replace(/\s+/g, ' ').trim()).toBe('固定 構造 目標 削除 移行 確認 評価 整理')
   await ui.press({ key: 'history@foot' })
-  expect(await row(ui, /TODO コメント/)).toBe('▷ 17:40 TODO コメントを数える 並列作業')
+  expect(await row(ui, /^▷ 17:40/)).toBe('▷ 17:40 TODO コメントを数える 並列作業')
   expect(await row(ui, /pstack 一式/)).toBe('✓ 10:00 pstack 一式を入れる skill の作成')
   await ui.unmount()
 })
