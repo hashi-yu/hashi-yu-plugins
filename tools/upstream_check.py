@@ -39,6 +39,7 @@ CONFIG_KEYS = {
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+NO_COMMON_ANCESTOR = "no-common-ancestor"
 
 
 class UpstreamCheckError(Exception):
@@ -46,6 +47,10 @@ class UpstreamCheckError(Exception):
 
 
 class NotFoundError(UpstreamCheckError):
+    pass
+
+
+class NoCommonAncestorError(NotFoundError):
     pass
 
 
@@ -133,7 +138,7 @@ class Report:
 
     @property
     def base_off_history(self) -> bool:
-        return self.status in ("behind", "diverged")
+        return self.status in ("behind", "diverged", NO_COMMON_ANCESTOR)
 
     @property
     def commits_truncated(self) -> bool:
@@ -246,6 +251,23 @@ def parse_compare(payload: dict, config: WatchConfig, head: str, roles: RoleChec
     )
 
 
+def unrelated_report(config: WatchConfig, base: str, head: str, roles: RoleCheck) -> Report:
+    return Report(
+        repo=config.repo,
+        branch=config.branch,
+        base=base,
+        head=head,
+        status=NO_COMMON_ANCESTOR,
+        total_commits=0,
+        commits=(),
+        dependency_changes=(),
+        overlap_hits=(),
+        unscanned_paths=(),
+        files_truncated=False,
+        roles=roles,
+    )
+
+
 def added_lines(patch: str) -> list[str]:
     return [
         line[1:]
@@ -274,16 +296,25 @@ def classify(report: Report) -> Result:
 def render_markdown(report: Report) -> str:
     base7, head7 = report.base[:7], report.head[:7]
     compare_url = f"https://github.com/{report.repo}/compare/{report.base}...{report.head}"
+    unrelated = report.status == NO_COMMON_ANCESTOR
+    count = "" if unrelated else f"（新しいコミット {report.total_commits} 件）"
     out = [
         f"# pstack upstream: {base7}...{head7}",
         "",
         f"対象は `{report.repo}` の `{report.branch}` です。",
         "",
-        f"範囲: [`{base7}...{head7}`]({compare_url})（新しいコミット {report.total_commits} 件）",
+        f"範囲: [`{base7}...{head7}`]({compare_url}){count}",
     ]
 
     notes = []
-    if report.base_off_history:
+    if unrelated:
+        notes.append(
+            f"基点 `{base7}` と `{report.branch}` の先頭 `{head7}` には共通の祖先がありません。"
+            "上流で履歴が書き換えられた可能性があります。"
+            "比較の API がコミットとファイルを返さないため、依存ファイル、キーワード、コミットは検査していません。"
+            "上流の履歴を直接確認してください。"
+        )
+    elif report.base_off_history:
         notes.append(
             f"基点 `{base7}` は `{report.branch}` の履歴にありません（status: {report.status}）。"
             "上流で履歴が書き換えられた可能性があります。"
@@ -435,7 +466,9 @@ def gh_api(endpoint: str) -> dict:
     except FileNotFoundError as error:
         raise UpstreamCheckError("gh CLI not found on PATH") from error
     if result.returncode != 0:
-        error = NotFoundError if "(HTTP 404)" in result.stderr else UpstreamCheckError
+        error = UpstreamCheckError
+        if "(HTTP 404)" in result.stderr:
+            error = NoCommonAncestorError if "No common ancestor" in result.stderr else NotFoundError
         raise error(f"gh api {endpoint} failed: {result.stderr.strip()}")
     try:
         return json.loads(result.stdout)
@@ -479,12 +512,20 @@ def main(argv: list[str] | None = None) -> int:
         # commit list stops at 250, so the last listed commit is not always the head.
         try:
             head = gh_api(f"repos/{config.repo}/commits/{config.branch}")["sha"]
-            payload = gh_api(f"repos/{config.repo}/compare/{base}...{head}")
+            try:
+                payload = gh_api(f"repos/{config.repo}/compare/{base}...{head}")
+            except NoCommonAncestorError:
+                payload = None
             try:
                 contents = gh_api(f"repos/{config.repo}/contents/{config.roles_file}?ref={head}")
             except NotFoundError:
                 contents = None
-            report = parse_compare(payload, config, head, check_roles(contents, config))
+            roles = check_roles(contents, config)
+            report = (
+                unrelated_report(config, base, head, roles)
+                if payload is None
+                else parse_compare(payload, config, head, roles)
+            )
         except (KeyError, TypeError, AttributeError, IndexError) as error:
             raise UpstreamCheckError(f"unexpected compare payload: {error!r}") from error
     except UpstreamCheckError as error:
