@@ -114,6 +114,8 @@ def collect(issue_comments: list, review_comments: list) -> list:
             "at": comment["created_at"],
             "body": clip(comment.get("body") or ""),
         })
+    for finding in threads.values():
+        del finding["replies"][:-REPLY_LIMIT]
 
     return [{"round": number, **entry} for number, entry in enumerate(rounds.values(), 1)]
 
