@@ -397,7 +397,7 @@ class SeatRunner(unittest.TestCase):
 
     def test_malformed_entries_exit_2_without_running_anything(self):
         for entry in ("opencode/glm-5.3-flash-free", "codex:openai/gpt", "pi:grok", "opencode:a/b c",
-                      "cursor:grok/4.7", "cursor:", "cursor:grok 4.7", "grok-4.7-high"):
+                      "cursor:grok/4.7", "cursor:", "cursor:grok 4.7", "grok-4.7-high", "cursor:auto\n"):
             with self.subTest(entry=entry):
                 result = self.run_seat("write", entry)
                 self.assertEqual(result.returncode, 2)
