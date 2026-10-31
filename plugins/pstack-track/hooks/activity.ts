@@ -47,6 +47,8 @@ export type ActivityEvent =
   | { kind: 'agent.ended'; agentId: AgentId; at: Ms | null; durationMs: number | null; reason: TurnCompleteReason | 'unknown'; answer: string }
   | { kind: 'main.turn'; at: Ms; working: boolean }
   | { kind: 'call.seen'; toolUseId: ToolUseId; at: Ms; by: ActorId; tool: string; text: string; written: string | null }
+  /** A file a replayed Write, Edit or NotebookEdit wrote: the path alone, since the transcript holds no time. */
+  | { kind: 'write.seen'; by: ActorId; path: string }
   | { kind: 'commit.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; sha: string; branch: string | null; subject: string | null }
   | { kind: 'pr.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; number: number; url: string | null; action: PrAction }
   | { kind: 'skill.seen'; toolUseId: ToolUseId; at: Ms | null; by: ActorId; skill: string; args: string | null }
@@ -196,6 +198,11 @@ function apply(a: Activity, ev: ActivityEvent): Activity {
       if (card === undefined) return a
       const lastCall = card.lastCall === null || card.lastCall.at <= ev.at ? { at: ev.at, text: ev.text } : card.lastCall
       return { ...a, agents: { ...a.agents, [ev.by]: { ...card, lastCall, written: appendUnique(card.written, ev.written, CAP.written) } } }
+    }
+    case 'write.seen': {
+      if (ev.by === 'main') return { ...a, main: { ...a.main, written: appendUnique(a.main.written, ev.path, CAP.written) } }
+      const card = a.agents[ev.by]
+      return card === undefined ? a : { ...a, agents: { ...a.agents, [ev.by]: { ...card, written: appendUnique(card.written, ev.path, CAP.written) } } }
     }
     case 'commit.seen':
     case 'pr.seen': {
@@ -530,8 +537,8 @@ const str = (value: unknown) => (typeof value === 'string' ? value : '')
  * The main transcript's rows, and each agent's rows when the session still answers for it, folded into the events
  * the live hooks emit, all with at null and origin 'replayed'. What comes back: every Agent use (description, prompt,
  * subagent_type, effort from the input; agentId, resolvedModel, agentType, report and duration from a completed
- * result; a later use of the same agentId as its resume), commits and PRs from gitOperation, skills, and seat
- * launches. What does not: any time, and a child's own results, which the session does not store.
+ * result; a later use of the same agentId as its resume), commits and PRs from gitOperation, skills, seat launches,
+ * and the files each one wrote. What does not: any time, and a child's own results, which the session does not store.
  */
 export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: Ms): readonly ActivityEvent[] {
   const out: ActivityEvent[] = []
@@ -573,6 +580,9 @@ export function replay(rows: readonly SessionMessage[], nested: NestedRows, at: 
           if (use.isError !== true) out.push(...bashFacts(command, use.result, id, by, null))
         } else if (use.tool === 'Skill') {
           out.push({ kind: 'skill.seen', toolUseId: id, at: null, by, skill: str(input.skill), args: str(input.args) || null })
+        } else if (use.isError !== true) {
+          const path = use.tool === 'Write' || use.tool === 'Edit' ? str(input.file_path) : use.tool === 'NotebookEdit' ? str(input.notebook_path) : ''
+          if (path !== '') out.push({ kind: 'write.seen', by, path })
         }
       }
     }

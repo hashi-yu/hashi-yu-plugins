@@ -83,6 +83,30 @@ test('a resume whose call names no effort reads as the default, wherever its req
   expect(fold([resumed, end2], first).agents[A1]?.effort).toBe('xhigh')
 })
 
+test('a replayed transcript brings back the files main and an agent wrote, once each and with no time, and leaves their calls alone', () => {
+  const write = (id: string, tool: string, input: Record<string, unknown>, isError?: true) => ({ tool_use_id: id, tool, input, result: {}, ...(isError ? { isError } : {}) })
+  const rows: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [
+        { tool_use_id: 'tu1', tool: 'Agent', input: { description: '表を埋める', prompt: 'p', subagent_type: 'pstack:poteto-agent' }, agentId: 'a1', result: { status: 'completed', agentId: 'a1', content: [] } },
+        write('w1', 'Write', { file_path: '/p/plan.md', content: 'x' }),
+        write('w2', 'Edit', { file_path: '/p/refused.ts', old_string: 'a', new_string: 'b' }, true),
+      ],
+    },
+  ]
+  const child: SessionMessage[] = [
+    { role: 'assistant', text: '', toolUses: [write('w3', 'Edit', { file_path: '/p/board.ts', old_string: 'a', new_string: 'b' }), write('w4', 'NotebookEdit', { notebook_path: '/p/n.ipynb', new_source: 'x' }), write('w5', 'Write', { file_path: '/p/board.ts', content: 'y' })] },
+  ]
+  const activity = fold(replay(rows, { a1: child }, NOW))
+  expect(activity.main.written).toEqual(['/p/plan.md'])
+  expect(activity.agents[A1]?.written).toEqual(['/p/board.ts', '/p/n.ipynb'])
+  expect([activity.main.lastCall, activity.main.calls, activity.agents[A1]?.lastCall]).toEqual([null, [], null])
+  const later: ActivityEvent = { kind: 'call.seen', toolUseId: TU2, at: NOW + 5000, by: A1, tool: 'Write', text: 'Write /p/new.ts', written: '/p/new.ts' }
+  expect(fold([later], activity).agents[A1]).toMatchObject({ lastCall: { at: NOW + 5000, text: 'Write /p/new.ts' }, written: ['/p/board.ts', '/p/n.ipynb', '/p/new.ts'] })
+})
+
 test('a replayed transcript where one agent ran twice shows the second run\'s call and report, and no report when the second run left none', () => {
   const agent = (id: string, agentId: string, input: Record<string, unknown>, result: Record<string, unknown>) => ({ tool_use_id: id, tool: 'Agent', input: { subagent_type: 'pstack:poteto-agent', ...input }, agentId, result: { agentId, agentType: 'pstack:poteto-agent', ...result } })
   const answered = (text: string, model: string) => ({ status: 'completed', resolvedModel: model, content: [{ type: 'text', text }], totalDurationMs: 1000 })

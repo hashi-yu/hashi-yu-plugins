@@ -83,10 +83,11 @@ function walk(node: unknown, inButton = false, overImage = false, afloat = false
 }
 
 type Bash = { stdout: string; stderr: string; interrupted: boolean; backgroundTaskId?: string; gitOperation?: { commit?: { sha: string; kind: 'committed'; branch?: string }; pr?: { number: number; action: 'created'; url?: string } } }
-/** files: what fs.read answers for a path outside .audit, such as a seat's prompt file. */
-type World = { rows?: SessionMessage[]; bash?: (command: string) => Bash; files?: Record<string, string> }
+/** files: what fs.read answers for a path outside .audit, such as a seat's prompt file. nested: each agent's rows, by
+ *  agentId, that session.messages answers; any other agent's is refused. */
+type World = { rows?: SessionMessage[]; nested?: Record<string, SessionMessage[]>; bash?: (command: string) => Bash; files?: Record<string, string> }
 
-function world(on: On, records: Record<string, string>, { rows = [], bash, files = {} }: World = {}) {
+function world(on: On, records: Record<string, string>, { rows = [], nested = {}, bash, files = {} }: World = {}) {
   const status: (string | undefined)[] = []
   const closes: string[] = []
   const reads = { audit: 0 }
@@ -95,7 +96,7 @@ function world(on: On, records: Record<string, string>, { rows = [], bash, files
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.root', () => ({ value: ROOT }))
-  on('session.messages', (_, e) => ({ value: e.agentId === undefined ? rows : { deny: 'not kept' } }))
+  on('session.messages', (_, e) => ({ value: e.agentId === undefined ? rows : (nested[e.agentId] ?? { deny: 'not kept' }) }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('classic.Stop', () => ({}))
@@ -383,6 +384,22 @@ test('after claude --continue the transcript\'s agents sit in 済み marked 復�
     await ui.press({ key: 'rebuilt@close' })
     await ui.unmount()
   }
+})
+
+test('after claude --continue an agent\'s detail lists the files its transcript wrote, not なし', async ($, on) => {
+  const rows: SessionMessage[] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'tu0', tool: 'Agent', input: { description: '前の仕事', prompt: 'p', subagent_type: 'pstack:poteto-agent' }, agentId: 'r1', result: { status: 'completed', agentId: 'r1', content: [{ type: 'text', text: '終えた' }] } }] }]
+  const nested: Record<string, SessionMessage[]> = {
+    r1: [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w1', tool: 'Write', input: { file_path: '/proj/hooks/board.ts', content: 'x' }, result: {} }, { tool_use_id: 'w2', tool: 'Edit', input: { file_path: '/proj/README.md', old_string: 'a', new_string: 'b' }, result: {} }] }],
+  }
+  const { clock } = world(on, { 'f.todo.md': FEATURE }, { rows, nested })
+  await openTrack($)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'agent:r1@board' })
+  expect(await row(ui, /^▸ 書いたファイル/)).toBe('▸ 書いたファイル 2 · commit 0')
+  await ui.press({ key: 'agent:r1/files' })
+  expect((await screen(ui)).filter(line => line.startsWith('│ · '))).toEqual(['│ · /proj/hooks/board.ts', '│ · /proj/README.md'])
+  await ui.unmount()
 })
 
 test('a stopped record alone is shown struck with ✕ on its open tasks, and beside an active one it moves to ほかのタスク, on terminal and desktop', async ($, on) => {
