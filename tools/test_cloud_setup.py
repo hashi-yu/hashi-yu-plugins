@@ -54,21 +54,32 @@ class CloudSetup(unittest.TestCase):
         self.assertNotIn("{{", self.script)
         self.assertNotIn(str(TOOLS.parent), self.script)
 
-    def test_a_failed_download_records_fail(self):
-        installs = [line for line in self.script.splitlines() if line.startswith("try 120 ")]
-        self.assertEqual(len(installs), 2)
+    def run_steps(self, steps, stubs):
         bin_dir = self.config_dir / "bin"
         bin_dir.mkdir()
-        for name, body in (("curl", "exit 22"), ("timeout", 'shift\nexec "$@"')):
+        for name, body in {"timeout": 'shift\nexec "$@"', **stubs}.items():
             stub = bin_dir / name
             stub.write_text(f"#!/bin/sh\n{body}\n")
             stub.chmod(0o755)
         summary = self.config_dir / "summary.txt"
         program = "\n".join([f"summary='{summary}'", f"log='{self.config_dir / 'log.txt'}'",
-                             re.search(r"^try\(\) \{.*?^\}$", self.script, re.S | re.M)[0], *installs])
-        subprocess.run(["bash", "-c", program], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, check=True)
-        self.assertEqual(summary.read_text().splitlines(),
+                             re.search(r"^try\(\) \{.*?^\}$", self.script, re.S | re.M)[0], *steps])
+        env = {**os.environ, "HOME": str(self.config_dir), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        subprocess.run(["bash", "-c", program], env=env, check=True)
+        return summary.read_text().splitlines()
+
+    def test_a_failed_download_records_fail(self):
+        installs = [line for line in self.script.splitlines() if line.startswith("try 120 ")]
+        self.assertEqual(len(installs), 2)
+        self.assertEqual(self.run_steps(installs, {"curl": "exit 22"}),
                          ["FAIL  opencode v2 (exit 22)", "FAIL  cursor cli (exit 22)"])
+
+    def test_placing_pstack_works_on_a_second_run(self):
+        steps = [line.replace("/opt/", f"{self.config_dir}/opt/") for line in self.script.splitlines()
+                 if line.startswith(("rm -rf", 'try 60 "clone', 'try 10 "place'))]
+        (self.config_dir / ".claude" / "skills").mkdir(parents=True)
+        git = 'for target; do :; done\n[ ! -e "$target" ] && mkdir -p "$target/plugins/pstack"'
+        self.assertEqual(self.run_steps(steps * 2, {"git": git}), ["ok    clone pstack-claude", "ok    place pstack"] * 2)
 
     def test_a_missing_sheet_stops_the_build_and_names_the_fix(self):
         (self.config_dir / "pstack-models.md").unlink()

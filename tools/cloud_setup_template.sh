@@ -53,8 +53,8 @@ SEAT_RULE_EOF
 echo "ok    instructions $HOME/.claude/CLAUDE.md" >>"$summary"
 
 # A plugin under ~/.claude/skills/ needs no sign-in. claude plugin install does, and the session has not signed in yet.
+rm -rf /opt/pstack-claude "$HOME/.claude/skills/pstack"
 try 60 "clone pstack-claude" git clone -q --depth 1 https://github.com/michael-denyer/pstack-claude /opt/pstack-claude
-rm -rf "$HOME/.claude/skills/pstack"
 try 10 "place pstack" cp -R /opt/pstack-claude/plugins/pstack "$HOME/.claude/skills/pstack"
 try 30 "plugin list" claude plugin list
 
