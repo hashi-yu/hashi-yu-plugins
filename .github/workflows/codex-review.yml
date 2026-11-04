@@ -394,7 +394,7 @@ jobs:
               '{request_id: $request_id, head_sha: $head_sha, status: "failed", message: "レビューの前の準備（チェックアウト・Codex CLI・認証・指示・差分）で失敗しました", run_url: $run_url}' > "$out/state.json"
           fi
           note=""
-          if [ "$WRITEBACK" = failure ]; then note="（ログインの書き戻しに失敗しました。README の手順でログインし直してください）"; fi
+          if [ "$WRITEBACK" = failure ]; then note="（ログインの書き戻しに失敗しました。docs/codex-review.md の手順でログインし直してください）"; fi
           status=$(jq -r '.status' "$out/state.json")
           marker=$(base64 -w0 < "$out/state.json")
           {
