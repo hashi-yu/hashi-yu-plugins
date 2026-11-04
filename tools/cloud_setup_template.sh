@@ -59,10 +59,10 @@ try 10 "place pstack" cp -R /opt/pstack-claude/plugins/pstack "$HOME/.claude/ski
 try 30 "plugin list" claude plugin list
 
 # npm's opencode-ai and opencode.ai/install are the v1 line.
-try 120 "opencode v2" bash -c 'curl -fsSL https://opencode.ai/v2/install | bash'
+try 120 "opencode v2" bash -c 'set -o pipefail; curl -fsSL https://opencode.ai/v2/install | bash'
 try 10 "opencode version" "$HOME/.opencode/bin/opencode" --version
 
-try 120 "cursor cli" bash -c 'curl -fsS https://cursor.com/install | bash'
+try 120 "cursor cli" bash -c 'set -o pipefail; curl -fsS https://cursor.com/install | bash'
 try 10 "cursor version" "$HOME/.local/bin/cursor-agent" --version
 
 reach https://opencode.ai

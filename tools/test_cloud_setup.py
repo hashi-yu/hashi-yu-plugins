@@ -54,6 +54,22 @@ class CloudSetup(unittest.TestCase):
         self.assertNotIn("{{", self.script)
         self.assertNotIn(str(TOOLS.parent), self.script)
 
+    def test_a_failed_download_records_fail(self):
+        installs = [line for line in self.script.splitlines() if line.startswith("try 120 ")]
+        self.assertEqual(len(installs), 2)
+        bin_dir = self.config_dir / "bin"
+        bin_dir.mkdir()
+        for name, body in (("curl", "exit 22"), ("timeout", 'shift\nexec "$@"')):
+            stub = bin_dir / name
+            stub.write_text(f"#!/bin/sh\n{body}\n")
+            stub.chmod(0o755)
+        summary = self.config_dir / "summary.txt"
+        program = "\n".join([f"summary='{summary}'", f"log='{self.config_dir / 'log.txt'}'",
+                             re.search(r"^try\(\) \{.*?^\}$", self.script, re.S | re.M)[0], *installs])
+        subprocess.run(["bash", "-c", program], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, check=True)
+        self.assertEqual(summary.read_text().splitlines(),
+                         ["FAIL  opencode v2 (exit 22)", "FAIL  cursor cli (exit 22)"])
+
     def test_a_missing_sheet_stops_the_build_and_names_the_fix(self):
         (self.config_dir / "pstack-models.md").unlink()
         result = build(self.config_dir)
