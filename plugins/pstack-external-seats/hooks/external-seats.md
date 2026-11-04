@@ -6,7 +6,7 @@ Every pstack panel here gets one external seat per entry in this list, after its
 | --- | --- | --- |
 | `arena runners` | `write` | added to the runner fan-out |
 | `architect runners` | `write` | added to the runner fan-out |
-| `interrogate reviewers` | `readonly` | labeled after the Claude reviewers |
+| `interrogate reviewers` | `write` | added to the adversary fan-out, each in its own worktree with the scope's uncommitted changes copied in |
 | `arena cross-judge pool` | `readonly` | candidates for the one judge, chosen by arena's rule |
 
 Dispatch each seat like this:
