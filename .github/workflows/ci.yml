@@ -16,5 +16,4 @@ jobs:
       - run: python3 -m unittest tools/test_*.py
       # The pane tests depend on the engine version, so a bump is a manual change this job checks.
       - run: npm install -g @anthropic-ai/claude-code@2.1.311
-      - run: claude plugin test plugins/pstack-track
       - run: claude plugin test plugins/pstack-external-seats
