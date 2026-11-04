@@ -112,4 +112,4 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api2.cursor.sh/auth/exc
 
 - Projects でないクラウドセッションに、同期された pstack が届くか
 - `hashi-yu/pstack-lab` 以外のリポジトリ
-- `write` の席を使う `arena` と `architect` のパネル
+- `write` の席を使う `arena`、`architect`、`interrogate` のパネル全体
