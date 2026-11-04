@@ -56,3 +56,7 @@ pstack 本体と外部の席を、1 つのリポジトリだけで使えるよ�
 `~/.claude/pstack-models.md` がないときは、起動し直したあとに `/setup-pstack` で作り、もう一度起動し直します。
 
 `claude plugin list` に `pstack@pstack-claude` と `pstack-external-seats@hashi-yu-plugins` が出れば、2 つとも入っています。外部の席のモデルはユーザー単位の設定に保存されているので、どのリポジトリでも同じモデルを使います。
+
+## クラウドと Projects で使う
+
+Projects のスレッドとクラウドセッションには、上の手順で入れたプラグインが届きません。[docs/cloud.md](docs/cloud.md) の手順で cloud environment を作ります。
