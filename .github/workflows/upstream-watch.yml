@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run unit tests
-        run: python3 -m unittest tools/test_upstream_check.py tools/test_session_start.py tools/test_seat_runner.py tools/test_workflow_check.py
+        run: python3 -m unittest tools/test_upstream_check.py tools/test_session_start.py tools/test_seat_runner.py
 
       - name: Check upstream
         id: check
@@ -53,33 +53,6 @@ jobs:
             *) echo "upstream_check.py exited with $code" >&2; exit 1 ;;
           esac
 
-      - name: Check the pstack-track workflow table
-        id: workflows
-        run: |
-          git clone --quiet --depth 1 "https://github.com/$(jq -r .repo upstream-watch.json).git" "$RUNNER_TEMP/upstream"
-          set +e
-          python3 tools/workflow_check.py "$RUNNER_TEMP/upstream/plugins/pstack/skills" > workflows.txt
-          code=$?
-          set -e
-          cat workflows.txt
-          case "$code" in
-            0) echo "result=match" >> "$GITHUB_OUTPUT" ;;
-            1)
-              echo "result=mismatch" >> "$GITHUB_OUTPUT"
-              {
-                echo
-                echo "## pstack-track の段階名の表"
-                echo
-                echo "上流の playbook と skill が \`plugins/pstack-track/hooks/workflows.ts\` の表と合いません。表を直して、pstack-track の版を上げます。"
-                echo
-                echo '```text'
-                cat workflows.txt
-                echo '```'
-              } >> report.md
-              ;;
-            *) echo "workflow_check.py exited with $code" >&2; exit 1 ;;
-          esac
-
       - name: Commit the advanced base
         if: steps.check.outputs.result == 'quiet' && !inputs.since && github.ref == 'refs/heads/main'
         run: |
@@ -91,7 +64,7 @@ jobs:
           git push origin HEAD:main
 
       - name: Open or update the upstream-watch issue
-        if: steps.check.outputs.result == 'signal' || steps.workflows.outputs.result == 'mismatch'
+        if: steps.check.outputs.result == 'signal'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -2,5 +2,3 @@ __pycache__/
 # Claude Code writes these when it loads the plugin from a folder under development.
 plugins/pstack-external-seats/.claude-plugin/types/
 plugins/pstack-external-seats/tsconfig.json
-plugins/pstack-track/.claude-plugin/types/
-plugins/pstack-track/tsconfig.json
