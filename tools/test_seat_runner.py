@@ -28,8 +28,15 @@ with open(os.environ["FAKE_RECORD"], "w") as f:
         "cursor_config_dir": config_dir,
         "cursor_config": json.load(open(config_file)) if config_file and os.path.exists(config_file) else None,
     }}, f)
+with open(os.environ["FAKE_RECORD"] + ".calls", "a") as f:
+    f.write("call\\n")
 behavior = os.environ.get("FAKE_BEHAVIOR", "ok")
 lines = os.environ.get("FAKE_STDOUT", "").splitlines(keepends=True)
+if behavior.startswith("not-ready-"):
+    calls = len(open(os.environ["FAKE_RECORD"] + ".calls").readlines())
+    if behavior == "not-ready-always" or calls <= int(behavior.removeprefix("not-ready-")):
+        lines = [os.environ["FAKE_NOT_READY"]]
+        os.environ["FAKE_EXIT"] = "1"
 for line in lines:
     sys.stdout.write(line)
     sys.stdout.flush()
@@ -62,6 +69,9 @@ def text_event(text):
 TOOL_EVENT = event("tool_use", part={"type": "tool", "tool": "read",
                                      "state": {"status": "completed", "input": {}, "output": "x"}})
 ERROR_EVENT = event("error", error={"type": "provider.no-route", "message": "Model unavailable: opencode/nope"})
+# What OpenCode v2.2.5 prints when its server loses the race for a shared database at startup.
+NOT_READY_EVENT = json.dumps({"type": "error", "timestamp": 1, "sessionID": "", "error": {
+    "type": "unknown", "message": "Standalone server exited before reporting readiness"}}) + "\n"
 
 
 def cursor_event(kind, **fields):
@@ -117,6 +127,7 @@ class SeatRunner(unittest.TestCase):
             "FAKE_STDOUT": stdout,
             "FAKE_EXIT": str(exit_code),
             "FAKE_BEHAVIOR": behavior,
+            "FAKE_NOT_READY": NOT_READY_EVENT,
             **(env or {}),
         })
         return subprocess.run(
@@ -127,6 +138,9 @@ class SeatRunner(unittest.TestCase):
 
     def recorded(self):
         return json.loads(self.record.read_text())
+
+    def calls(self):
+        return len(Path(str(self.record) + ".calls").read_text().splitlines())
 
     def assert_cursor_config_removed(self):
         config_dir = self.recorded()["cursor_config_dir"]
@@ -193,6 +207,42 @@ class SeatRunner(unittest.TestCase):
     def test_opencode_exit_code_is_passed_through(self):
         result = self.run_seat("readonly", "opencode:opencode/nope", stdout=ERROR_EVENT, exit_code=3)
         self.assertEqual(result.returncode, 3)
+
+    def test_an_opencode_seat_whose_server_did_not_start_is_started_again(self):
+        result = self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free",
+                               stdout=text_event("looks fine"), behavior="not-ready-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "looks fine\n")
+        self.assertEqual(self.calls(), 2)
+        self.assertIn("did not start; starting it again", result.stderr)
+        self.assertEqual((self.workdir / ".seat-events-opencode-opencode+glm-5.3-flash-free.jsonl").read_text(),
+                         text_event("looks fine"))
+
+    def test_an_opencode_seat_that_never_starts_fails_after_three_attempts(self):
+        result = self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free",
+                               stdout=text_event("unreached"), behavior="not-ready-always")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.calls(), 3)
+        self.assertIn("Standalone server exited before reporting readiness", result.stderr)
+
+    def test_starting_an_opencode_seat_again_stays_within_the_seat_timeout(self):
+        started = time.monotonic()
+        result = self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free",
+                               behavior="not-ready-always", env={"SEAT_TIMEOUT": "0.3"})
+        self.assertLess(time.monotonic() - started, 0.9)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.calls(), 1)
+        self.assertIn("Standalone server exited before reporting readiness", result.stderr)
+
+    def test_other_opencode_errors_are_not_retried(self):
+        result = self.run_seat("readonly", "opencode:opencode/nope", stdout=ERROR_EVENT, exit_code=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.calls(), 1)
+
+    def test_a_failed_cursor_seat_is_not_retried(self):
+        self.run_seat("readonly", "cursor:grok-4.7-high", stdout=NOT_READY_EVENT, exit_code=1)
+        self.assertEqual(self.calls(), 1)
 
     def test_opencode_with_no_text_fails(self):
         result = self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free", stdout=TOOL_EVENT)

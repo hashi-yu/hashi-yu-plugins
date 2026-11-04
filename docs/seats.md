@@ -116,6 +116,7 @@ Claude Code の `/config` パネルで **External models** の行を編集しま
 | `readonly` の席が使えるツール | `read`、`glob`、`grep`、`skill` | `read`、`grep`、`find`、`ls` | Write、Shell、WebFetch、Mcp を拒否した残り。ファイルの読み取りはできます。 |
 | 推論の強さ (`<effort>`) | 無視します。OpenCode のモデルごとの推論の段階名を確かめていないためです。 | `--thinking` に渡します。`session` のときは渡しません。 | 無視します。推論の強さはモデル ID で選びます。 |
 | 進み具合のログ | 作業ディレクトリの `.seat-events-opencode-<model>.jsonl` | なし | 作業ディレクトリの `.seat-events-cursor-<model>.jsonl` |
+| 起動のやり直し | サーバーが起動せずに終わったら、0.5 秒から 2 秒待って起動し直します。起動は 3 回までです。同時に起動したほかの席と OpenCode のデータベースを取り合うと、こうなります。 | しません。 | しません。 |
 
 どの席も、標準入力は空です。`write` の席は許可の確認なしで動くので、席ごとに専用の worktree か出力ディレクトリを渡します。
 
