@@ -91,6 +91,7 @@ Setup script は pstack を置きません。`~/.claude/skills/` に同じ名前
 | --- | --- | --- |
 | `The provided API key is invalid` | Cursor CLI は、鍵の交換が 4xx で終わるとこの文を出します。鍵の誤りとは限りません。 | 下のコマンドで HTTP の番号を見ます。 |
 | `provider.free-limit` | 無料の席が上限に当たりました。手元で動く席でも、クラウドでは当たることがあります。 | `opencode-go/` の席を使います。 |
+| `Standalone server exited before reporting readiness` | OpenCode の席を同時に起動すると、データベースのロックで片方が落ちます。 | パネルは残りの席で続きます。その席だけ `seat_runner.py` で実行し直します。 |
 | `Insufficient account funds` | `opencode/` の有料の席は Zen の残高を使います。Go の鍵では動きません。 | `opencode-go/` の席を使います。 |
 
 Cursor の鍵の交換は、次のコマンドで確かめます。`200` なら鍵は正しいです。`401` なら環境変数の値が違います。ほかの番号なら、ネットワークの設定を見ます。
@@ -104,12 +105,11 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api2.cursor.sh/auth/exc
 2026-11-05 に、Projects のスレッドで次を確かめました。Claude Code は 2.1.318、OpenCode は v2.2.5 です。
 
 - claude.ai に足した pstack が `pstack@synced` として loaded になり、skill が `/` の一覧に出た。
-- `/pstack:interrogate` が、Claude の 2 席と外部の 3 席で完走した。このときの pstack は、`~/.claude/skills/pstack` に置いたものです。
+- 同期された pstack で `/pstack:interrogate` が動いた。Claude の 2 席と外部の 2 席が完走し、OpenCode の席が 1 つ、同時起動の失敗で落ちた。
 - Go の Grok の席と Cursor の席が、`write` でファイルを書いた。
 
 次は確かめていません。
 
 - Projects でないクラウドセッションに、同期された pstack が届くか
-- 同期された pstack で動かす `/pstack:interrogate`
 - `hashi-yu/pstack-lab` 以外のリポジトリ
 - `write` の席を使う `arena` と `architect` のパネル
