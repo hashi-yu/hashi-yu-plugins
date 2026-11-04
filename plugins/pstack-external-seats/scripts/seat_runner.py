@@ -200,7 +200,7 @@ def kill_group(proc):
         pass
 
 
-def start_once(seat, scratch, command, read_output, name):
+def start_once(seat, scratch, command, read_output, name, timeout):
     argv, extra_env = command(seat, scratch)
     # A new session puts the child and anything it spawns (opencode --standalone starts a
     # server) in one process group, so a timeout or a stop can kill all of it. OpenCode
@@ -228,7 +228,7 @@ def start_once(seat, scratch, command, read_output, name):
         timed_out.set()
         kill_group(proc)
 
-    timer = threading.Timer(seat.timeout, expire)
+    timer = threading.Timer(timeout, expire)
     timer.start()
     try:
         final_text, errors = read_output(proc.stdout, seat)
@@ -251,11 +251,15 @@ def start_once(seat, scratch, command, read_output, name):
 def run(seat, scratch):
     command, read_output, not_started = RUNNERS[seat.runner]
     name = f"{seat.runner}:{seat.model}"
+    deadline = time.monotonic() + seat.timeout
     for attempt in range(1, START_ATTEMPTS + 1):
-        returncode, final_text, errors = start_once(seat, scratch, command, read_output, name)
+        returncode, final_text, errors = start_once(
+            seat, scratch, command, read_output, name, deadline - time.monotonic())
         if attempt == START_ATTEMPTS or not (not_started and not_started(final_text, errors)):
             break
         delay = random.uniform(0.5, 2)
+        if time.monotonic() + delay >= deadline:
+            break
         print(f"seat_runner.py: {name} did not start; starting it again in {delay:.1f}s", file=sys.stderr)
         time.sleep(delay)
     for error in errors:

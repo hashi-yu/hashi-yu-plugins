@@ -226,6 +226,15 @@ class SeatRunner(unittest.TestCase):
         self.assertEqual(self.calls(), 3)
         self.assertIn("Standalone server exited before reporting readiness", result.stderr)
 
+    def test_starting_an_opencode_seat_again_stays_within_the_seat_timeout(self):
+        started = time.monotonic()
+        result = self.run_seat("readonly", "opencode:opencode/glm-5.3-flash-free",
+                               behavior="not-ready-always", env={"SEAT_TIMEOUT": "0.3"})
+        self.assertLess(time.monotonic() - started, 0.9)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.calls(), 1)
+        self.assertIn("Standalone server exited before reporting readiness", result.stderr)
+
     def test_other_opencode_errors_are_not_retried(self):
         result = self.run_seat("readonly", "opencode:opencode/nope", stdout=ERROR_EVENT, exit_code=1)
         self.assertEqual(result.returncode, 1)
