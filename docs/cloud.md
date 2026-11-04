@@ -96,8 +96,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api2.cursor.sh/auth/exc
 - `/pstack:interrogate` が、Claude の 2 席と外部の 3 席で完走した。
 - Go の Grok の席と Cursor の席が、`write` でファイルを書いた。
 
+pstack の skill は、`/` の一覧に出ませんでした。skill として読み込まれたのか、Claude が `~/.claude/skills/pstack` のファイルを読んだだけなのかは、分かっていません。Projects でないクラウドセッションでも、skill は読み込まれませんでした。
+
 次は確かめていません。
 
-- Projects でないクラウドセッション
 - `hashi-yu/pstack-lab` 以外のリポジトリ
 - `write` の席を使う `arena` と `architect` のパネル
