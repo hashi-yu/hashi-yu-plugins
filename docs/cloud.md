@@ -91,7 +91,7 @@ Setup script は pstack を置きません。`~/.claude/skills/` に同じ名前
 | --- | --- | --- |
 | `The provided API key is invalid` | Cursor CLI は、鍵の交換が 4xx で終わるとこの文を出します。鍵の誤りとは限りません。 | 下のコマンドで HTTP の番号を見ます。 |
 | `provider.free-limit` | 無料の席が上限に当たりました。手元で動く席でも、クラウドでは当たることがあります。 | `opencode-go/` の席を使います。 |
-| `Standalone server exited before reporting readiness` | OpenCode の席を同時に起動すると、データベースのロックで片方が落ちます。 | パネルは残りの席で続きます。その席だけ `seat_runner.py` で実行し直します。 |
+| `Standalone server exited before reporting readiness` | OpenCode の席を同時に起動すると、データベースのロックで片方が起動できません。`seat_runner.py` は 3 回まで起動し直します。3 回とも起動できなかったときに、この文が出ます。 | パネルは残りの席で続きます。その席だけ `seat_runner.py` で実行し直します。 |
 | `Insufficient account funds` | `opencode/` の有料の席は Zen の残高を使います。Go の鍵では動きません。 | `opencode-go/` の席を使います。 |
 
 Cursor の鍵の交換は、次のコマンドで確かめます。`200` なら鍵は正しいです。`401` なら環境変数の値が違います。ほかの番号なら、ネットワークの設定を見ます。

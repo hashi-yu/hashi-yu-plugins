@@ -5,6 +5,7 @@ usage: seat_runner.py <write|readonly> <opencode|pi:provider/model or cursor:mod
 """
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -12,12 +13,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 ENTRY = re.compile(r"^(?:(opencode|pi):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)|(cursor):([A-Za-z0-9._-]+))$")
 MODES = ("write", "readonly")
 DEFAULT_TIMEOUT = 1800
+START_ATTEMPTS = 3
 
 OPENCODE_AGENTS = {
     "readonly": ("pstack-readonly", {
@@ -46,6 +49,12 @@ class Seat:
 
 class UsageError(Exception):
     pass
+
+
+class SeatFailed(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 def parse_args(argv, env):
@@ -133,6 +142,17 @@ def read_opencode_events(stdout, seat):
     return final_text, errors
 
 
+# Two clients that start together open one SQLite database, and the one that loses the race
+# for it exits with this error before it makes a session or calls the model, so starting it
+# again is safe. A seat with its own database would lose an `opencode auth login`,
+# which OpenCode v2 keeps in that database.
+OPENCODE_NOT_READY = "Standalone server exited before reporting readiness"
+
+
+def opencode_not_started(final_text, errors):
+    return not final_text and bool(errors) and all(e.endswith(OPENCODE_NOT_READY) for e in errors)
+
+
 # Cursor model IDs carry the effort in their name, so effort is ignored here. The CLI reads
 # its permissions from $CURSOR_CONFIG_DIR/cli-config.json and rewrites that file, so each run
 # gets its own directory; the login lives elsewhere and survives the switch. An empty deny
@@ -166,9 +186,9 @@ def read_cursor_events(stdout, seat):
 
 
 RUNNERS = {
-    "pi": (pi_command, read_pi_output),
-    "opencode": (opencode_command, read_opencode_events),
-    "cursor": (cursor_command, read_cursor_events),
+    "pi": (pi_command, read_pi_output, None),
+    "opencode": (opencode_command, read_opencode_events, opencode_not_started),
+    "cursor": (cursor_command, read_cursor_events, None),
 }
 
 
@@ -180,10 +200,8 @@ def kill_group(proc):
         pass
 
 
-def run(seat, scratch):
-    command, read_output = RUNNERS[seat.runner]
+def start_once(seat, scratch, command, read_output, name):
     argv, extra_env = command(seat, scratch)
-    name = f"{seat.runner}:{seat.model}"
     # A new session puts the child and anything it spawns (opencode --standalone starts a
     # server) in one process group, so a timeout or a stop can kill all of it. OpenCode
     # takes its project directory from $PWD, not from the real working directory.
@@ -195,7 +213,7 @@ def run(seat, scratch):
         )
     except OSError as err:
         print(f"seat_runner.py: cannot start {argv[0]}: {err}", file=sys.stderr)
-        return 127
+        raise SeatFailed(127) from err
 
     def stop(signum, _frame):
         kill_group(proc)
@@ -217,7 +235,7 @@ def run(seat, scratch):
         returncode = proc.wait()
     except OSError as err:
         print(f"seat_runner.py: {name}: cannot write its event log: {err}", file=sys.stderr)
-        return 1
+        raise SeatFailed(1) from err
     finally:
         timer.cancel()
         if proc.returncode is None:
@@ -226,7 +244,20 @@ def run(seat, scratch):
 
     if timed_out.is_set():
         print(f"seat_runner.py: {name} exceeded {seat.timeout:g}s; killed its process group", file=sys.stderr)
-        return 124
+        raise SeatFailed(124)
+    return returncode, final_text, errors
+
+
+def run(seat, scratch):
+    command, read_output, not_started = RUNNERS[seat.runner]
+    name = f"{seat.runner}:{seat.model}"
+    for attempt in range(1, START_ATTEMPTS + 1):
+        returncode, final_text, errors = start_once(seat, scratch, command, read_output, name)
+        if attempt == START_ATTEMPTS or not (not_started and not_started(final_text, errors)):
+            break
+        delay = random.uniform(0.5, 2)
+        print(f"seat_runner.py: {name} did not start; starting it again in {delay:.1f}s", file=sys.stderr)
+        time.sleep(delay)
     for error in errors:
         print(f"seat_runner.py: {name}: {error}", file=sys.stderr)
     if returncode != 0:
@@ -248,6 +279,8 @@ def main():
     except UsageError as err:
         print(f"seat_runner.py: {err}", file=sys.stderr)
         return 2
+    except SeatFailed as failed:
+        return failed.code
 
 
 if __name__ == "__main__":
