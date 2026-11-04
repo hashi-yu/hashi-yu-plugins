@@ -1,13 +1,22 @@
 # クラウドと Projects で使う
 
-Claude Code の Projects のスレッドとクラウドセッションで、pstack と外部の席を使う手順です。どちらも cloud environment の中で動きます。手元のプラグインの設定とフックは届かないので、環境の Setup script が次のものを置きます。
+Claude Code の Projects のスレッドとクラウドセッションで、pstack と外部の席を使う手順です。どちらも cloud environment の中で動きます。手元のプラグインの設定とフックは届きません。そこで、pstack は claude.ai のアカウントに足し、残りは環境の Setup script が置きます。
 
-- `~/.claude/skills/pstack` は pstack 本体です。
+Setup script が置くものは次のとおりです。
+
 - `/opt/pstack-seats/seat_runner.py` は席の runner です。このリポジトリは非公開で Setup script から clone できないので、script に本文を埋め込みます。
 - `~/.claude/CLAUDE.md` には、pstack の表と外部の席のルールが入ります。クラウドでは `@~/.claude/pstack-models.md` の読み込みが効きません。
 - OpenCode v2 と Cursor CLI は席のクライアントです。
 
 席の並びは `tools/cloud_setup.py` の `SEATS` で決まります。手元の `external_models` と `/seats` はクラウドに届きません。
+
+## pstack を claude.ai に足す
+
+1. [Customize > Plugins](https://claude.ai/customize/plugins) で **Add > Add marketplace** を押し、`michael-denyer/pstack-claude` を入れます。
+2. 一覧の pstack を選び、**Add** を押します。
+3. Project の **Project settings > Plugins** で pstack を追加します。
+
+Setup script は pstack を置きません。`~/.claude/skills/` に同じ名前のプラグインがあると、同期された pstack は読み込まれないからです。
 
 ## 環境を作る
 
@@ -59,10 +68,11 @@ Claude Code の Projects のスレッドとクラウドセッションで、psta
 
 ## 動いていることを確かめる
 
-新しいスレッドかセッションで、次の 2 つを頼みます。
+新しいスレッドかセッションで、次の 3 つを頼みます。
 
 1. `cat /root/cloud-setup.txt` の結果を見せてもらいます。`FAIL` の行がなければ、Setup script の手順は全部通っています。
-2. `/pstack:interrogate` を `README.md` だけに実行し、席ごとのエントリと終了コードを表で見せてもらいます。
+2. `claude plugin list` の結果を見せてもらいます。`pstack@synced` が loaded と出れば、pstack は届いています。スレッドを始めた直後は `/` の一覧に出ないことがあります。そのときは少し待って見直します。
+3. `/pstack:interrogate` を `README.md` だけに実行し、席ごとのエントリと終了コードを表で見せてもらいます。
 
 ## Setup script を作り直す
 
@@ -73,7 +83,7 @@ Claude Code の Projects のスレッドとクラウドセッションで、psta
 - `~/.claude/pstack-models.md`
 - `tools/cloud_setup.py` の `SEATS`
 
-環境のキャッシュは約 7 日で切れ、そのとき Setup script がもう一度動きます。pstack、OpenCode、Cursor CLI は、そのときの最新版になります。
+環境のキャッシュは約 7 日で切れ、そのとき Setup script がもう一度動きます。OpenCode と Cursor CLI は、そのときの最新版になります。pstack は claude.ai から同期します。
 
 ## エラーに対応する
 
@@ -93,12 +103,13 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api2.cursor.sh/auth/exc
 
 2026-11-05 に、Projects のスレッドで次を確かめました。Claude Code は 2.1.318、OpenCode は v2.2.5 です。
 
-- `/pstack:interrogate` が、Claude の 2 席と外部の 3 席で完走した。
+- claude.ai に足した pstack が `pstack@synced` として loaded になり、skill が `/` の一覧に出た。
+- `/pstack:interrogate` が、Claude の 2 席と外部の 3 席で完走した。このときの pstack は、`~/.claude/skills/pstack` に置いたものです。
 - Go の Grok の席と Cursor の席が、`write` でファイルを書いた。
-
-pstack の skill は、`/` の一覧に出ませんでした。skill として読み込まれたのか、Claude が `~/.claude/skills/pstack` のファイルを読んだだけなのかは、分かっていません。Projects でないクラウドセッションでも、skill は読み込まれませんでした。
 
 次は確かめていません。
 
+- Projects でないクラウドセッションに、同期された pstack が届くか
+- 同期された pstack で動かす `/pstack:interrogate`
 - `hashi-yu/pstack-lab` 以外のリポジトリ
 - `write` の席を使う `arena` と `architect` のパネル

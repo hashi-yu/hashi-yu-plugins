@@ -30,7 +30,7 @@ reach() {
   echo "proxy variables: $(env | grep -ic '^https\{0,1\}_proxy=') no_proxy=${no_proxy:-} NO_PROXY=${NO_PROXY:-}"
 } >>"$summary" 2>&1
 
-mkdir -p "$HOME/.claude/skills"
+mkdir -p "$HOME/.claude"
 cat >"$HOME/.claude/pstack-models.md" <<'SHEET'
 @@SHEET@@
 SHEET
@@ -51,12 +51,6 @@ cat >>"$HOME/.claude/CLAUDE.md" <<'SEAT_RULE_EOF'
 @@SEAT_RULE@@
 SEAT_RULE_EOF
 echo "ok    instructions $HOME/.claude/CLAUDE.md" >>"$summary"
-
-# A plugin under ~/.claude/skills/ needs no sign-in. claude plugin install does, and the session has not signed in yet.
-rm -rf /opt/pstack-claude "$HOME/.claude/skills/pstack"
-try 60 "clone pstack-claude" git clone -q --depth 1 https://github.com/michael-denyer/pstack-claude /opt/pstack-claude
-try 10 "place pstack" cp -R /opt/pstack-claude/plugins/pstack "$HOME/.claude/skills/pstack"
-try 30 "plugin list" claude plugin list
 
 # npm's opencode-ai and opencode.ai/install are the v1 line.
 try 120 "opencode v2" bash -c 'set -o pipefail; curl -fsSL https://opencode.ai/v2/install | bash'
