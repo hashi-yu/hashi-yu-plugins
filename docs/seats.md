@@ -101,10 +101,10 @@ Claude Code のプロンプトで `/seats` を実行すると、外部の席を�
 
 Claude Code の `/config` パネルで **External models** の行を編集します。シェルからは次のように変えます。
 
-	```sh
-	echo '{"external_models": "opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3, cursor:grok-4.7-medium"}' |
-	  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
-	```
+```sh
+echo '{"external_models": "opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3, cursor:grok-4.7-medium"}' |
+  claude plugin configure pstack-external-seats@hashi-yu-plugins --values-stdin
+```
 
 ## 席の動き方
 
@@ -112,8 +112,8 @@ Claude Code の `/config` パネルで **External models** の行を編集しま
 
 | 項目 | `opencode:` の席 | `pi:` の席 | `cursor:` の席 |
 | --- | --- | --- | --- |
-| 実行するコマンド | `opencode run --standalone --format json`。席ごとに専用のサーバーを起動するので、手元で使っている OpenCode のセッションには触りません。 | `pi -p --no-session --no-context-files` | `cursor-agent -p --output-format stream-json --force --trust --workspace <workdir>` |
-| `readonly` の席が使えるツール | `read`、`glob`、`grep`、`skill` | `read`、`grep`、`find`、`ls` | Write、Shell、WebFetch、Mcp を拒否した残り。ファイルの読み取りはできます。 |
+| 実行するコマンド | `opencode run --standalone --format json`。`write` の席には `--auto` も付けます。席ごとに専用のサーバーを起動するので、手元で使っている OpenCode のセッションには触りません。 | `pi -p --no-session --no-context-files --no-approve` | `cursor-agent -p --output-format stream-json --force --trust --workspace <workdir>` |
+| `readonly` の席が使えるツール | `edit`、`bash`、`task`、`subagent`、`question`、`execute`、`webfetch`、`websearch` を拒否した残り。ファイルの読み取りはできます。 | `read`、`grep`、`find`、`ls` | Write、Shell、WebFetch、Mcp を拒否した残り。ファイルの読み取りはできます。 |
 | 推論の強さ (`<effort>`) | 無視します。OpenCode のモデルごとの推論の段階名を確かめていないためです。 | `--thinking` に渡します。`session` のときは渡しません。 | 無視します。推論の強さはモデル ID で選びます。 |
 | 進み具合のログ | 作業ディレクトリの `.seat-events-opencode-<model>.jsonl` | なし | 作業ディレクトリの `.seat-events-cursor-<model>.jsonl` |
 | 起動のやり直し | サーバーが起動せずに終わったら、0.5 秒から 2 秒待って起動し直します。起動は 3 回までです。同時に起動したほかの席と OpenCode のデータベースを取り合うと、こうなります。 | しません。 | しません。 |
@@ -165,8 +165,8 @@ SEAT_TIMEOUT=600 <seat_runner.py のパス> readonly opencode:opencode/glm-5.3-f
 
 外部の席をしばらく止めるときは、プラグインを無効にします。
 
-	```sh
-	claude plugin disable pstack-external-seats@hashi-yu-plugins --scope project
-	```
+```sh
+claude plugin disable pstack-external-seats@hashi-yu-plugins
+```
 
 既定値そのものを変えるときは、`plugins/pstack-external-seats/.claude-plugin/plugin.json` の `userConfig.external_models.default` を書き換え、[プラグインを更新する](maintenance.md#プラグインを更新する) の手順で配ります。
