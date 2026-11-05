@@ -17,6 +17,8 @@
 
 4. Claude Code を再起動します。
 
+クラウドと Projects の環境には、この手順の変更が届きません。`seat_runner.py` か `hooks/external-seats.md` を変えたときは、[Setup script を作り直す](cloud.md#setup-script-を作り直す) の手順も行います。
+
 ## 上流の変更を見張る
 
 `.github/workflows/upstream-watch.yml` は毎週月曜 0:00 (UTC) に動きます。Actions タブから `workflow_dispatch` で手動でも実行できます。手動実行では `since` に基点のコミット SHA を指定できます。
