@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs one external pstack panel seat on OpenCode, Pi, or the Cursor CLI. See hooks/external-seats.md in this plugin.
+"""Runs one external pstack seat on OpenCode, Pi, DeepSeek Harness, the Cursor CLI, Codex, or Antigravity. See hooks/external-seats.md in this plugin.
 
-usage: seat_runner.py <write|readonly> <opencode|pi:provider/model or cursor:model> <workdir> <prompt-file> <effort>
+usage: seat_runner.py <write|readonly> <opencode|pi|dsh:provider/model or cursor|codex|agy:model> <workdir> <prompt-file> <effort>
 """
 import json
 import os
@@ -17,7 +17,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-ENTRY = re.compile(r"^(?:(opencode|pi):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)|(cursor):([A-Za-z0-9._-]+))$")
+ENTRY = re.compile(r"^(?:(opencode|pi|dsh):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)|(cursor|codex|agy):([A-Za-z0-9._-]+))$")
+ENTRY_FORMS = "opencode:provider/model, pi:provider/model, dsh:provider/model, cursor:model, codex:model, or agy:model"
 MODES = ("write", "readonly")
 DEFAULT_TIMEOUT = 1800
 START_ATTEMPTS = 3
@@ -66,7 +67,7 @@ def parse_args(argv, env):
     match = ENTRY.fullmatch(entry)
     if not match:
         raise UsageError(
-            f"entry must look like opencode:provider/model, pi:provider/model, or cursor:model, got: {entry}")
+            f"entry must look like {ENTRY_FORMS}, got: {entry}")
     if not Path(workdir).is_dir():
         raise UsageError(f"workdir is not a directory: {workdir}")
     try:
@@ -185,10 +186,105 @@ def read_cursor_events(stdout, seat):
     return last_text or result.get("result", ""), []
 
 
+# Codex's workspace-write sandbox also opens /tmp and $TMPDIR, so a seat whose workdir sits under
+# either could write beside it; both are closed. A write seat leaves commits to Claude, because a
+# worktree's git directory lies outside the workdir.
+def codex_command(seat, _scratch):
+    sandbox = "workspace-write" if seat.mode == "write" else "read-only"
+    args = [find_binary("CODEX_BIN", "codex", ".local/bin/codex"), "exec", "--ephemeral", "--skip-git-repo-check",
+            "--json", "-s", sandbox, "-C", str(seat.workdir.resolve()), "-m", seat.model,
+            "-c", 'approval_policy="never"',
+            "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+            "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
+    if seat.effort != "session":
+        args += ["-c", f'model_reasoning_effort="{seat.effort}"']
+    return args + ["--", seat.prompt], {}
+
+
+def read_codex_events(stdout, seat):
+    final_text, errors = "", []
+    for event in logged_events(stdout, seat):
+        kind = event.get("type")
+        item = event.get("item") or {}
+        if kind == "item.completed" and item.get("type") == "agent_message":
+            final_text = item.get("text", "")
+        elif kind == "error":
+            errors.append(f"error: {event.get('message', '')}")
+        elif kind == "turn.failed":
+            errors.append(f"turn failed: {(event.get('error') or {}).get('message', '')}")
+    return final_text, errors
+
+
+# Antigravity model IDs carry the effort in their name, so effort is ignored here. Plan mode
+# leaves the workdir untouched; a write seat skips the permission prompts it could not answer.
+def agy_command(seat, _scratch):
+    args = [find_binary("AGY_BIN", "agy", ".local/bin/agy"), "--output-format", "stream-json", "--model", seat.model]
+    # Plan mode is a slash command, so a readonly seat keeps slash command expansion on.
+    if seat.mode == "write":
+        args += ["--dangerously-skip-permissions", "--sandbox", "--disable-slash-commands"]
+    else:
+        args += ["--mode", "plan"]
+    # -p reads the next argument as its prompt even when it starts with "-", so it is attached with "=".
+    return args + [f"--print={seat.prompt}"], {}
+
+
+def read_agy_events(stdout, seat):
+    result = None
+    for event in logged_events(stdout, seat):
+        if event.get("event") == "result":
+            result = event.get("result") or {}
+    if result is None:
+        return "", ["ended without a result event"]
+    if result.get("status") != "SUCCESS":
+        return "", [f"result status {result.get('status')}: {result.get('error', '')}"]
+    return result.get("response", ""), []
+
+
+# DeepSeek Harness takes its model from a profile layer, not a flag, so each run gets a patch.
+# Its effort is part of the profile too, so effort is ignored here. DeepSeek's own route belongs to
+# dsh-llm-deepseek; any other provider is a pi-ai route, such as opencode-go, which the patch adds
+# as a provider row so that pi-ai finds its key in that provider's own variable (OPENCODE_API_KEY).
+DSH_NATIVE = "deepseek-official"
+
+
+def dsh_patch(provider, model):
+    patch = f"- id: agent-default-model\n  config:\n    provider: {provider}\n    model: {model}\n"
+    if provider != DSH_NATIVE:
+        patch += ("- insert:\n    - id: llm-pi-ai-seat\n      name: '@deepseek-ai/dsh-llm-pi-ai/provider'\n"
+                  f"      config:\n        provider: {provider}\n")
+    return patch
+
+
+def dsh_command(seat, scratch):
+    patch = scratch / "dsh-model.yml"
+    patch.write_text(dsh_patch(*seat.model.split("/", 1)))
+    mode = "workspace-write" if seat.mode == "write" else "read-only"
+    args = [find_binary("DSH_BIN", "dsh", ".local/bin/dsh"), "--profile", "headless", "--patch", str(patch),
+            "--json", "--permission-mode", mode, "--approval-policy", "never"]
+    return args + ["--", seat.prompt], {}
+
+
+def read_dsh_events(stdout, seat):
+    final = None
+    for event in logged_events(stdout, seat):
+        if event.get("type") == "final":
+            final = event
+    if final is None:
+        return "", ["ended without a final event"]
+    reason = final.get("reason") or {}
+    if reason.get("kind") == "error":
+        error = reason.get("error") or {}
+        return "", [f"{error.get('code', 'error')}: {error.get('message', '')}"]
+    return final.get("text", ""), []
+
+
 RUNNERS = {
     "pi": (pi_command, read_pi_output, None),
     "opencode": (opencode_command, read_opencode_events, opencode_not_started),
     "cursor": (cursor_command, read_cursor_events, None),
+    "codex": (codex_command, read_codex_events, None),
+    "agy": (agy_command, read_agy_events, None),
+    "dsh": (dsh_command, read_dsh_events, None),
 }
 
 

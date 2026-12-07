@@ -4,6 +4,8 @@ pstack と一緒に使う Claude Code プラグインのマーケットプレイ
 
 配っているプラグインは `pstack-external-seats` です。pstack の arena、architect、interrogate のパネルに、Claude 以外のモデルの席を足します。既定の席は、OpenCode で動く無料モデル 2 つと、Cursor CLI で動く Grok 1 つです。席のモデルは `/seats` で変えられます。
 
+席を動かすクライアントは OpenCode、Pi、DeepSeek Harness（`dsh`）、Cursor CLI、Codex、Antigravity（`agy`）です。プラグインの設定 `role_seats` を使うと、`feature, refactoring` や `thermos reviewers` など、`pstack-models.md` のどの行も Claude から外部の席に切り替えられます。書き方は `feature, refactoring=codex:gpt-6.1-sol; thermos reviewers=agy:gemini-4-neon-high dsh:deepseek-official/deepseek-pro` です。
+
 pstack 本体 ([michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude)) には手を入れません。本体は `/plugin update` だけで最新版に追従できます。
 
 席の動き方と運用の手順は [docs/](docs/) にあります。
@@ -18,7 +20,7 @@ pstack 本体と外部の席を、1 つのリポジトリだけで使えるよ�
 
 - git が github.com の HTTPS 認証を使えること。このリポジトリは非公開です。`gh` を使うなら、`gh auth login` のあとに `gh auth setup-git` を一度実行します。
 - `python3` が `PATH` にあること。
-- 席のクライアントが入っていること。既定の席には OpenCode v2 と Cursor CLI が要ります。Cursor CLI には `cursor-agent login` でサインインします。`pi:` の席には `pi` が要ります。クライアントがない席は失敗し、パネルは残りの席で続きます。
+- 席のクライアントが入っていること。既定の席には OpenCode v2 と Cursor CLI が要ります。Cursor CLI には `cursor-agent login` でサインインします。`pi:` の席には `pi`、`codex:` には Codex、`agy:` には Antigravity CLI、`dsh:` には DeepSeek Harness が要ります。`dsh:` の席は、起動した環境に API キーが要ります（`dsh:opencode-go/...` なら `OPENCODE_API_KEY`、`dsh:deepseek-official/...` なら `DEEPSEEK_API_KEY`）。クライアントがない席は失敗し、パネルは残りの席で続きます。
 
 ### 手順
 

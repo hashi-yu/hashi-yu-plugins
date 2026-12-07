@@ -12,12 +12,14 @@ ACCEPTED = (
     "opencode:opencode/glm-5.3-flash-free", "opencode:opencode/deepseek-v4.1-flash-free",
     "pi:opencode-go/deepseek-v4.1-flash", "pi:opencode-go/kimi-k3", "opencode:a.b/c_d",
     "cursor:grok-4.7-high", "cursor:grok-4.7-low-fast", "cursor:auto",
+    "codex:gpt-6.1-sol", "agy:gemini-4-neon-high", "dsh:deepseek-official/deepseek-flash",
 )
 REFUSED = (
     "opencode-go/grok-4.7", "grok-4.7-high", "codex:openai/gpt-5", ":opencode/glm-5.3-flash-free",
     "OPENCODE:a/b", "pi:grok", "opencode:deepseek", "pi:a/", "opencode:/b", "opencode:a/b/c",
     "opencode:a/b c", "opencode:a/b+c", "opencode:a+b/c", "cursor:grok/4.7", "cursor:grok+4.7", "cursor:",
     "cursor:grok 4.7", "cursor:é", "cursor:auto:x", " cursor:auto", "cursor:auto ", "cursor:auto,pi:x/y",
+    "agy:google/gemini", "dsh:deepseek-flash", "dsh:", "codex:", "CODEX:gpt-6.1-sol",
 )
 
 
@@ -40,8 +42,8 @@ def runner_accepts(entries):
 
 
 def hook_accepts(entries):
-    grep = re.search(r"grep -Ev '[^']+'", (PLUGIN / "hooks" / "session-start.sh").read_text())[0]
-    return [subprocess.run(["sh", "-c", f'printf "%s\\n" "$1" | {grep}', "sh", entry],
+    pattern = re.search(r"^ENTRY_RE=('[^']+')$", (PLUGIN / "hooks" / "session-start.sh").read_text(), re.M)[1]
+    return [subprocess.run(["sh", "-c", f'printf "%s\\n" "$1" | grep -Ev {pattern}', "sh", entry],
                            capture_output=True, text=True).stdout == "" for entry in entries]
 
 
