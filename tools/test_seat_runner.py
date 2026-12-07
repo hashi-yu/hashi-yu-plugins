@@ -27,6 +27,7 @@ with open(os.environ["FAKE_RECORD"], "w") as f:
         "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
         "cursor_config_dir": config_dir,
         "cursor_config": json.load(open(config_file)) if config_file and os.path.exists(config_file) else None,
+        "dsh_patch": open(sys.argv[sys.argv.index("--patch") + 1]).read() if "--patch" in sys.argv else None,
     }}, f)
 with open(os.environ["FAKE_RECORD"] + ".calls", "a") as f:
     f.write("call\\n")
@@ -92,6 +93,34 @@ def cursor_assistant(text):
 CURSOR_ASSISTANT = cursor_assistant("draft")
 
 
+# Shaped like what codex exec --json, agy --output-format stream-json, and dsh --json printed live.
+def codex_message(text):
+    return json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": text}}) + "\n"
+
+
+CODEX_START = json.dumps({"type": "thread.started", "thread_id": "t1"}) + "\n"
+CODEX_DONE = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}) + "\n"
+CODEX_FAILED = json.dumps({"type": "turn.failed", "error": {"message": "model not found"}}) + "\n"
+
+
+def agy_result(response, status="SUCCESS", error=None):
+    result = {"conversation_id": "c1", "status": status, "response": response, "num_turns": 1}
+    if error is not None:
+        result["error"] = error
+    return json.dumps({"event": "result", "result": result}) + "\n"
+
+
+AGY_INIT = json.dumps({"event": "init", "init": {"model": "gemini-4-neon-low"}}) + "\n"
+
+
+def dsh_final(text, error=None):
+    reason = {"kind": "error", "error": error} if error else {"kind": "done"}
+    return json.dumps({"type": "final", "sessionId": "session-1", "reason": reason, "text": text}) + "\n"
+
+
+DSH_STEP = json.dumps({"type": "status", "phase": "step_start", "turn": 1, "step": 1}) + "\n"
+
+
 def kill_client_groups_carrying(marker):
     pids = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
     for pid in pids:
@@ -106,7 +135,7 @@ class SeatRunner(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name in ("opencode", "pi", "cursor-agent"):
+        for name in ("opencode", "pi", "cursor-agent", "codex", "agy", "dsh"):
             self.write_fake(self.bin / name)
         self.workdir = self.tmp / "work"
         self.workdir.mkdir()
@@ -120,7 +149,8 @@ class SeatRunner(unittest.TestCase):
 
     def run_seat(self, mode, entry, effort="high", stdout="", exit_code=0, behavior="ok", env=None, timeout=20):
         full_env = {k: v for k, v in os.environ.items()
-                    if k not in ("OPENCODE_BIN", "CURSOR_AGENT_BIN", "CURSOR_CONFIG_DIR", "SEAT_TIMEOUT")}
+                    if k not in ("OPENCODE_BIN", "CURSOR_AGENT_BIN", "CODEX_BIN", "AGY_BIN", "DSH_BIN",
+                                 "CURSOR_CONFIG_DIR", "SEAT_TIMEOUT")}
         full_env.update({
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "FAKE_RECORD": str(self.record),
@@ -444,6 +474,100 @@ class SeatRunner(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
                 self.assertEqual(kill_client_groups_carrying(marker), [], "the client outlived the runner")
+
+    def test_codex_write_seat_sandboxes_writes_to_the_workdir_and_passes_effort(self):
+        result = self.run_seat("write", "codex:gpt-6.1-sol", effort="xhigh",
+                               stdout=CODEX_START + codex_message("draft") + codex_message("final answer") + CODEX_DONE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "final answer\n")
+        call = self.recorded()
+        self.assertEqual(call["binary"], "codex")
+        self.assertEqual(call["argv"], [
+            "exec", "--ephemeral", "--skip-git-repo-check", "--json", "-s", "workspace-write",
+            "-C", str(self.workdir.resolve()), "-m", "gpt-6.1-sol", "-c", 'approval_policy="never"',
+            "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+            "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c", 'model_reasoning_effort="xhigh"', "--", "-starts with a dash\nsecond line",
+        ])
+        self.assertEqual(call["stdin"], "")
+
+    def test_codex_readonly_seat_uses_the_read_only_sandbox_and_session_effort_omits_it(self):
+        result = self.run_seat("readonly", "codex:gpt-6-luna", effort="session", stdout=codex_message("looks fine"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.recorded()["argv"]
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertFalse(any(a.startswith("model_reasoning_effort") for a in argv))
+
+    def test_a_failed_codex_turn_fails_even_when_codex_exits_zero(self):
+        result = self.run_seat("readonly", "codex:nope", stdout=CODEX_START + CODEX_FAILED)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("codex:nope: turn failed: model not found", result.stderr)
+
+    def test_codex_events_are_logged_to_the_workdir(self):
+        lines = CODEX_START + codex_message("done") + CODEX_DONE
+        self.run_seat("readonly", "codex:gpt-6.1-sol", stdout=lines)
+        self.assertEqual((self.workdir / ".seat-events-codex-gpt-6.1-sol.jsonl").read_text(), lines)
+
+    def test_agy_write_seat_skips_prompts_in_the_sandbox_and_attaches_the_prompt(self):
+        result = self.run_seat("write", "agy:gemini-4-neon-high", effort="max",
+                               stdout=AGY_INIT + agy_result("final answer\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "final answer\n")
+        call = self.recorded()
+        self.assertEqual(call["binary"], "agy")
+        self.assertEqual(call["argv"], [
+            "--output-format", "stream-json", "--model", "gemini-4-neon-high",
+            "--dangerously-skip-permissions", "--sandbox", "--disable-slash-commands",
+            "--print=-starts with a dash\nsecond line",
+        ])
+        self.assertEqual(Path(call["cwd"]).resolve(), self.workdir.resolve())
+
+    def test_agy_readonly_seat_runs_in_plan_mode_with_slash_commands_on(self):
+        result = self.run_seat("readonly", "agy:gemini-4-neon-low", stdout=agy_result("looks fine"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.recorded()["argv"]
+        self.assertEqual(argv[argv.index("--mode") + 1], "plan")
+        self.assertNotIn("--disable-slash-commands", argv)
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+
+    def test_an_agy_result_that_is_not_a_success_fails(self):
+        result = self.run_seat("readonly", "agy:gemini-4-neon-low",
+                               stdout=agy_result("", status="ERROR", error="Individual quota reached."))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("result status ERROR: Individual quota reached.", result.stderr)
+
+    def test_an_agy_run_without_a_result_event_fails(self):
+        result = self.run_seat("readonly", "agy:gemini-4-neon-low", stdout=AGY_INIT)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ended without a result event", result.stderr)
+
+    def test_dsh_write_seat_patches_in_the_model_and_writes_only_the_workspace(self):
+        result = self.run_seat("write", "dsh:deepseek-official/deepseek-pro",
+                               stdout=DSH_STEP + dsh_final("final answer"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "final answer\n")
+        call = self.recorded()
+        self.assertEqual(call["binary"], "dsh")
+        patch = call["argv"][call["argv"].index("--patch") + 1]
+        self.assertEqual(call["argv"], [
+            "--profile", "headless", "--patch", patch, "--json", "--permission-mode", "workspace-write",
+            "--approval-policy", "never", "--", "-starts with a dash\nsecond line",
+        ])
+        self.assertEqual(call["dsh_patch"], "- id: agent-default-model\n  config:\n"
+                                            "    provider: deepseek-official\n    model: deepseek-pro\n")
+        self.assertFalse(Path(patch).exists(), patch)
+
+    def test_dsh_readonly_seat_uses_the_read_only_preset(self):
+        self.run_seat("readonly", "dsh:deepseek-official/deepseek-flash", stdout=dsh_final("looks fine"))
+        argv = self.recorded()["argv"]
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "read-only")
+
+    def test_a_dsh_run_that_ends_in_an_error_reports_its_code(self):
+        error = {"message": "no API key for provider route", "code": "MISSING_CREDENTIAL"}
+        result = self.run_seat("readonly", "dsh:deepseek-official/deepseek-flash", stdout=dsh_final("", error=error),
+                               exit_code=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("MISSING_CREDENTIAL: no API key for provider route", result.stderr)
 
     def test_malformed_entries_exit_2_without_running_anything(self):
         for entry in ("opencode/glm-5.3-flash-free", "codex:openai/gpt", "pi:grok", "opencode:a/b c",

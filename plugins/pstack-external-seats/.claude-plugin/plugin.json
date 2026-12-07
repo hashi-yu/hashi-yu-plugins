@@ -1,7 +1,7 @@
 {
   "name": "pstack-external-seats",
-  "version": "0.6.4",
-  "description": "Adds external model seats, each run on OpenCode, Pi, or the Cursor CLI, to pstack's arena, architect, and interrogate panels. The models are a plugin option; the default is two free OpenCode models and Grok on the Cursor CLI.",
+  "version": "0.7.0",
+  "description": "Adds external model seats, each run on OpenCode, Pi, DeepSeek Harness, the Cursor CLI, Codex, or Antigravity, to pstack's arena, architect, and interrogate panels, and can move any pstack sheet line to external seats. The models are plugin options; the default panel seats are two free OpenCode models and Grok on the Cursor CLI.",
   "author": {
     "name": "hashi-yu",
     "url": "https://github.com/hashi-yu"
@@ -13,6 +13,9 @@
     "pi",
     "opencode",
     "cursor",
+    "codex",
+    "antigravity",
+    "deepseek",
     "multi-model"
   ],
   "types": "./types/index.d.ts",
@@ -20,8 +23,14 @@
     "external_models": {
       "type": "string",
       "title": "External models",
-      "description": "Comma-separated entries that sit on pstack panels as external seats: opencode:provider/model, pi:provider/model, or cursor:model, such as opencode:opencode/glm-5.3-flash-free, pi:opencode-go/kimi-k3, or cursor:grok-4.7-high. List the model IDs with opencode models --standalone, pi --list-models, or cursor-agent --list-models. Leave empty for the default list.",
+      "description": "Comma-separated entries that sit on pstack panels as external seats: opencode:provider/model, pi:provider/model, dsh:provider/model, cursor:model, codex:model, or agy:model, such as opencode:opencode/glm-5.3-flash-free, codex:gpt-6.1-sol, or agy:gemini-4-neon-high. List the model IDs with opencode models --standalone, pi --list-models, cursor-agent --list-models, codex debug models, or agy models. Leave empty for the default list.",
       "default": "opencode:opencode/deepseek-v4.1-flash-free, opencode:opencode/glm-5.3-flash-free, cursor:grok-4.7-high"
+    },
+    "role_seats": {
+      "type": "string",
+      "title": "Sheet lines on external seats",
+      "description": "Sheet lines that run on external seats in place of their Claude entries, as line=entry entry pairs separated by semicolons, such as: feature, refactoring=codex:gpt-6.1-sol; thermos reviewers=agy:gemini-4-neon-high dsh:deepseek-official/deepseek-pro. Each line is a pstack-models.md line name; entries take the external_models forms. Leave empty to keep every line on Claude.",
+      "default": ""
     }
   }
 }

@@ -1,6 +1,9 @@
-export type Runner = 'opencode' | 'pi' | 'cursor'
+export type Runner = 'opencode' | 'pi' | 'dsh' | 'cursor' | 'codex' | 'agy'
 
-export type Entry = { runner: Runner; id: string; label: string }
+// The runners whose clients list their models.
+export type Listed = Exclude<Runner, 'dsh'>
+
+export type Entry = { runner: Listed; id: string; label: string }
 
 export type Fetch =
   | { status: 'idle' }
@@ -8,7 +11,7 @@ export type Fetch =
   | { status: 'ok'; entries: Entry[] }
   | { status: 'error'; message: string }
 
-export type Catalog = Record<Runner, Fetch>
+export type Catalog = Record<Listed, Fetch>
 
 // Each result keeps the value Save wrote, so the module that the save reloads can tell whether it landed.
 export type Save =

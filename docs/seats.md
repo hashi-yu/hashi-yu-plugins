@@ -43,7 +43,7 @@ pstack 本体と外部の席をまとめて 1 つのリポジトリで使うと�
 
 ## 外部モデルを変える
 
-外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、エントリをカンマで区切った並びです。エントリの形は `opencode:provider/model`、`pi:provider/model`、`cursor:model` のどれかです。エントリ 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
+外部の席に座るモデルは、プラグインの設定項目 `external_models` で決まります。値は、エントリをカンマで区切った並びです。エントリの形は `opencode:provider/model`、`pi:provider/model`、`dsh:provider/model`、`cursor:model`、`codex:model`、`agy:model` のどれかです。エントリ 1 つにつき、パネルに外部の席が 1 つ加わります。リポジトリを編集する必要はありません。
 
 エントリの `:` より前の部分 (`runner`) は、その席を動かすクライアントです。`:` より後ろは、そのクライアントが受け付けるモデル ID です。
 
@@ -52,6 +52,19 @@ pstack 本体と外部の席をまとめて 1 つのリポジトリで使うと�
 | `opencode` | OpenCode v2 | `opencode models --standalone` | `opencode:opencode/glm-5.3-flash-free` |
 | `pi` | Pi | `pi --list-models` | `pi:opencode-go/kimi-k3` |
 | `cursor` | Cursor CLI (`cursor-agent`) | `cursor-agent --list-models` | `cursor:grok-4.7-high` |
+| `codex` | Codex (`codex exec`) | `codex debug models` | `codex:gpt-6.1-sol` |
+| `agy` | Antigravity CLI (`agy`) | `agy models` | `agy:gemini-4-neon-high` |
+| `dsh` | DeepSeek Harness (`dsh --profile headless`) | 一覧のコマンドはない。`provider/model` を `dsh --profile headless --dump-config` の `agent-default-model` の形で書く | `dsh:deepseek-official/deepseek-flash` |
+
+席ごとの読み取り専用と書き込みの守り方は次のとおりです。
+
+| `runner` | `readonly` の席 | `write` の席 |
+| --- | --- | --- |
+| `codex` | sandbox `read-only` | sandbox `workspace-write`。`/tmp` と `$TMPDIR` への書き込みも閉じる |
+| `agy` | plan モード。headless では書き込みの許可を求められないので、書き込みは自動で拒否される | 確認なし（`--dangerously-skip-permissions --sandbox`） |
+| `dsh` | permission preset `read-only` | permission preset `workspace-write`、承認なし |
+
+`dsh:` の席は `DEEPSEEK_API_KEY` を起動した環境から読みます。headless のプロファイルは、web で保存したキーを読みません。
 
 Cursor のモデル ID には `provider/` の部分がありません。推論の強さは ID の名前に入っています。たとえば Grok 4.7 には `grok-4.7-low`、`grok-4.7-medium`、`grok-4.7-high`、`grok-4.7-xhigh` があり、それぞれに末尾が `-fast` の ID もあります。
 
@@ -66,6 +79,20 @@ Cursor のモデル ID には `provider/` の部分がありません。推論�
 `cursor:grok-4.7-high` は、Cursor CLI で Grok 4.7 を動かします。この席の利用料は、`cursor-agent` にサインインしているアカウントの Cursor のプランにかかります。
 
 値は、`/seats` のペイン、`/config` パネル、シェルのどれでも変えられます。変更は次に始まるセッションから効きます。値を空にするか、空白とカンマだけにすると、既定値に戻ります。3 つの形のどれにも当たらないエントリが 1 つでもあると、セッション開始フックがエラーで止まります。たとえば、`pi:grok-4.7` のように `provider/` のない `pi:` のエントリや、`cursor:xai/grok-4.7` のように `provider/` の付いた `cursor:` のエントリです。そのときルールは注入されません。エラーメッセージには、その不正なエントリが入ります。
+
+### pstack-models.md の行を外部の席に切り替える
+
+設定項目 `role_seats` に書いた行は、Claude の代わりに外部の席で動きます。値は `行の名前=エントリ エントリ` を `;` で区切った並びです。行の名前は `pstack-models.md` の行の `:` より前の部分です。
+
+```text
+feature, refactoring=codex:gpt-6.1-sol; thermos reviewers=agy:gemini-4-neon-high dsh:deepseek-official/deepseek-pro
+```
+
+コードを変える行（`feature, refactoring`、`bug-fix`、`perf-issue`、`hillclimb`、`swarm workers`、`arena runners`、`architect runners`、`interrogate reviewers`）の席は `write` で、それぞれの worktree で動きます。席は commit せず、変更は worktree に残ります。それ以外の行の席は `readonly` です。
+
+席の数の扱いは行の種類で変わります。パネルの行（`arena runners`、`architect runners`、`interrogate reviewers`）では、書いた席がすべて座り、`external_models` の席は加わりません。`arena cross-judge pool` では、書いた席が審判の候補になります。それ以外の行では、最初の席が受け持ち、残りの席は失敗したときの控えです。すべて失敗したら、Claude の subagent が受け持ちます。`pstack-models.md` にない行の名前を書くと、セッション開始フックが行の一覧を出して止まります。
+
+外部のモデルは `CLAUDE.md` も pstack の skill も読みません。Claude は、Claude の subagent が読むはずのファイル（poteto-mode の `SKILL.md` や thermo-nuclear の rubric など）のパスをプロンプトに書いて、最初に読ませます。`/seats` のペインは `role_seats` を編集しません。`/config` パネルかシェルで変えます。
 
 ### `/seats` で選ぶ
 

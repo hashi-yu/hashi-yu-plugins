@@ -12,11 +12,14 @@ DEFAULT_MODELS = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_tex
 LISTED_DEFAULT = ", ".join(f"`{m.strip()}`" for m in DEFAULT_MODELS.split(","))
 
 
-def run_hook(plugin_root, models=None):
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS"}
+def run_hook(plugin_root, models=None, role_seats=None):
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS", "CLAUDE_PLUGIN_OPTION_ROLE_SEATS")}
     env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
     if models is not None:
         env["CLAUDE_PLUGIN_OPTION_EXTERNAL_MODELS"] = models
+    if role_seats is not None:
+        env["CLAUDE_PLUGIN_OPTION_ROLE_SEATS"] = role_seats
     return subprocess.run(
         ["sh", str(PLUGIN / "hooks" / "session-start.sh")],
         env=env, capture_output=True, text=True, check=False,
@@ -91,6 +94,51 @@ class SessionStartHook(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
                 self.assertIn(bad, result.stderr)
+
+    def test_without_role_seats_the_rule_moves_no_sheet_line(self):
+        for role_seats in (None, "", " ; "):
+            with self.subTest(role_seats=role_seats):
+                result = run_hook(PLUGIN, role_seats=role_seats)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Sheet lines moved", result.stdout)
+                self.assertNotIn("\n\n\n", result.stdout)
+
+    def test_role_seats_list_each_line_with_its_seats_and_mode(self):
+        result = run_hook(PLUGIN, role_seats=(
+            "feature,  refactoring=codex:gpt-6.1-sol ; thermos reviewers=agy:gemini-4-neon-high "
+            "dsh:deepseek-official/deepseek-pro; arena runners=opencode:opencode/glm-5.3-flash-free"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| `feature, refactoring` | `codex:gpt-6.1-sol` | `single` | `write` |", result.stdout)
+        self.assertIn("| `thermos reviewers` | `agy:gemini-4-neon-high`, `dsh:deepseek-official/deepseek-pro` "
+                      "| `single` | `readonly` |", result.stdout)
+        self.assertIn("| `arena runners` | `opencode:opencode/glm-5.3-flash-free` | `panel` | `write` |",
+                      result.stdout)
+        self.assertNotIn("{{", result.stdout)
+
+    def test_a_malformed_role_seats_value_stops_the_hook(self):
+        for bad, shown in (("bug-fix=codex:a/b", "codex:a/b"), ("bug-fix codex:gpt-6.1-sol", "bug-fix codex"),
+                           ("bug-fix=", "bug-fix="), ("feature=codex:x", "'feature', which is no"),
+                           ("Bug-fix=codex:x", "the lines are: feature, refactoring; bug-fix;"),
+                           ("bug-fix=codex:x; bug-fix=agy:y", "bug-fix twice")):
+            with self.subTest(role_seats=bad):
+                result = run_hook(PLUGIN, role_seats=bad)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(shown, result.stderr)
+
+    def test_the_role_lines_match_pstacks_sheet(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("role_seats", PLUGIN / "hooks" / "role_seats.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # The lines of pstack 0.9.128's plugins/pstack/models.json, in its order.
+        self.assertEqual(list(module.LINES), [
+            "feature, refactoring", "bug-fix", "perf-issue", "hillclimb", "judgment and prose",
+            "strongest judgment", "how explorer", "how explainer", "why investigators", "why synthesizer",
+            "reflect tooling", "reflect judgment, divergent, synthesizer", "swarm workers", "thermos reviewers",
+            "no-comments reviewer", "arena runners", "architect runners", "interrogate reviewers",
+            "arena cross-judge pool",
+        ])
 
     def test_a_plugin_root_with_shell_and_awk_metacharacters_survives(self):
         with tempfile.TemporaryDirectory() as tmp:

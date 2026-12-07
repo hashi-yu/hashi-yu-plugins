@@ -38,6 +38,19 @@ const CURSOR = [
   'Tip: use --model <id> (or /model <id> in interactive mode) to switch.',
 ].join('\n')
 
+const CODEX = JSON.stringify({
+  models: [
+    { slug: 'gpt-6.1-sol', display_name: 'GPT-6.1-Sol', visibility: 'list' },
+    { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide' },
+    { slug: 'gpt-6-luna', display_name: 'GPT-6-Luna', visibility: 'list' },
+  ],
+})
+const AGY = [
+  'Fetching available models...',
+  'gemini-4-neon-high\tGemini 4 Neon (High)',
+  'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+].join('\n')
+
 // The plugin.json default, picked first in a fresh pane.
 const DEFAULT_ROWS = [
   'opencode:opencode/deepseek-v4.1-flash-free',
@@ -51,6 +64,10 @@ const ROWS = [
   'pi:openai/gpt-4.1',
   'cursor:auto',
   'cursor:grok-4.7-low-fast',
+  'codex:gpt-6.1-sol',
+  'codex:gpt-6-luna',
+  'agy:gemini-4-neon-high',
+  'agy:claude-sonnet-5-5-low',
 ]
 const DEFAULT_LINE = 'Seats 1 opencode:deepseek-v4.1-flash-free  2 opencode:glm-5.3-flash-free  3 cursor:grok-4.7-high'
 const HEAD = ['save', 'revert', 'reload', 'filter']
@@ -68,6 +85,8 @@ const INSTALLED: Record<string, ProcessRunResult> = {
   opencode: ok(OPENCODE),
   pi: ok(PI),
   'cursor-agent': ok(CURSOR),
+  codex: ok(CODEX),
+  agy: ok(AGY),
 }
 
 type World = {
@@ -146,7 +165,7 @@ test('picked seats lead the list with their numbers, on terminal and desktop', a
     expect(await row(ui, 'cursor:grok-4.7-high')).toBe('[3] cursor:grok-4.7-high Grok 4.7 High')
     expect(await row(ui, 'pi:opencode-go/kimi-k3')).toBe('[ ] pi:opencode-go/kimi-k3 256K thinking')
     expect(await row(ui, 'cursor:grok-4.7-low-fast')).toBe('[ ] cursor:grok-4.7-low-fast Grok 4.7 Low Fast')
-    expect((await props(ui, 'filter')).label).toBe('Filter 8/8 ')
+    expect((await props(ui, 'filter')).label).toBe('Filter 12/12 ')
     expect(await change(ui)).toBeUndefined()
     expect(await loadLine(ui)).toBeUndefined()
     expect((await props(ui, 'save')).variant).toBeUndefined()
@@ -160,7 +179,7 @@ test('each runner says it is loading until its list arrives, on terminal and des
   await openSeats($)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await loadLine(ui)).toBe('opencode loading   pi loading   cursor loading')
+    expect(await loadLine(ui)).toBe('opencode loading   pi loading   cursor loading   codex loading   agy loading')
     await ui.unmount()
   }
   await clock.advance(1000)
@@ -182,11 +201,11 @@ test(
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })
       expect(await keys(ui, 'row-')).toHaveLength(80)
-      expect((await props(ui, 'filter')).label).toBe('Filter 105/105 ')
-      expect(await text(ui, /more rows/)).toBe('25 more rows. Add words to the filter.')
+      expect((await props(ui, 'filter')).label).toBe('Filter 109/109 ')
+      expect(await text(ui, /more rows/)).toBe('29 more rows. Add words to the filter.')
       await ui.input({ key: 'filter', text: 'model-9', kind: 'change' })
       expect(await keys(ui, 'row-')).toHaveLength(11)
-      expect((await props(ui, 'filter')).label).toBe('Filter 11/105 ')
+      expect((await props(ui, 'filter')).label).toBe('Filter 11/109 ')
       expect(await text(ui, /more rows/)).toBeUndefined()
       await ui.input({ key: 'filter', text: '', kind: 'change' })
       await ui.unmount()
@@ -222,7 +241,7 @@ test('filter words narrow the list, on terminal and desktop', async ($, on) => {
     expect(await keys(ui, 'row-')).toEqual(['cursor:grok-4.7-high'])
     await ui.input({ key: 'filter', text: 'kimi', kind: 'change' })
     expect(await keys(ui, 'row-')).toEqual(['opencode:opencode-go/kimi-k3', 'pi:opencode-go/kimi-k3'])
-    expect((await props(ui, 'filter')).label).toBe('Filter 2/8 ')
+    expect((await props(ui, 'filter')).label).toBe('Filter 2/12 ')
     await ui.input({ key: 'filter', text: 'thinking', kind: 'change' })
     expect(await keys(ui, 'row-')).toEqual(['pi:opencode-go/kimi-k3'])
     await ui.input({ key: 'filter', text: '', kind: 'change' })
@@ -393,7 +412,9 @@ test('a failing client shows why and the others stay listed, on terminal and des
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await loadLine(ui)).toBe(
       'pi failed: pi exited 1: No API key for provider   ' +
-        'cursor failed: cursor-agent not found in $CURSOR_AGENT_BIN, on PATH, or at ~/.local/bin/cursor-agent',
+        'cursor failed: cursor-agent not found in $CURSOR_AGENT_BIN, on PATH, or at ~/.local/bin/cursor-agent   ' +
+        'codex failed: codex not found in $CODEX_BIN, on PATH, or at ~/.local/bin/codex   ' +
+        'agy failed: agy not found in $AGY_BIN, on PATH, or at ~/.local/bin/agy',
     )
     // The picked cursor seat keeps a row, so it can still be removed.
     expect(await keys(ui, 'row-')).toEqual([...DEFAULT_ROWS, 'opencode:opencode-go/kimi-k3'])
@@ -443,7 +464,7 @@ for (const surface of SURFACES) {
       const { saved } = world(on, { binaries: {} })
       seed(on, {
         catalog: {
-          shape: 'catalog-2',
+          shape: 'catalog-3',
           value: {
             opencode: {
               status: 'ok',
@@ -451,6 +472,8 @@ for (const surface of SURFACES) {
             },
             pi: { status: 'error', message: 'pi not found on PATH' },
             cursor: { status: 'ok', entries: [{ runner: 'cursor', id: 'grok-4.7-high', label: 'Grok 4.7 High' }] },
+            codex: { status: 'ok', entries: [] },
+            agy: { status: 'ok', entries: [] },
           },
         },
         draft: {
@@ -508,7 +531,7 @@ test('the pane draws on vscode, and on mobile without the filter its table lacks
   await openSeats($)
   for (const [surface, hasFilter] of [['vscode', true], ['mobile', false]] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await keys(ui, 'row-')).toHaveLength(8)
+    expect(await keys(ui, 'row-')).toHaveLength(12)
     expect((await ui.find({ key: 'filter' })) !== undefined).toBe(hasFilter)
     await ui.unmount()
   }

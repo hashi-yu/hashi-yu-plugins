@@ -1,18 +1,20 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Catalog, Draft, Entry, Fetch, Runner, Save } from '../types'
+import type { Catalog, Draft, Entry, Fetch, Listed, Save } from '../types'
 
 const PANE = 'seats'
 const KEY = 'pstack-external-seats.external_models'
 const SHOWN = 80
-const RUNNERS: readonly Runner[] = ['opencode', 'pi', 'cursor']
+// DeepSeek Harness has no command that lists its models, so a dsh seat is typed into the option
+// and shows here only once picked.
+const RUNNERS: readonly Listed[] = ['opencode', 'pi', 'cursor', 'codex', 'agy']
 // The pattern session-start.sh and seat_runner.py accept, so Save never writes an entry the hook refuses.
-const ENTRY = /^((opencode|pi):[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|cursor:[A-Za-z0-9._-]+)$/
+const ENTRY = /^((opencode|pi|dsh):[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|(cursor|codex|agy):[A-Za-z0-9._-]+)$/
 const SAVED = 'Saved. The next session uses these seats.'
 const IDLE: Save = { status: 'idle' }
 
-type Env = { HOME?: string; OPENCODE_BIN?: string; CURSOR_AGENT_BIN?: string }
+type Env = { HOME?: string; OPENCODE_BIN?: string; CURSOR_AGENT_BIN?: string; CODEX_BIN?: string; AGY_BIN?: string }
 
 type Source = {
   // seat_runner.py's lookup order. A bare name is found on PATH.
@@ -22,7 +24,7 @@ type Source = {
   parse: (stdout: string) => { id: string; label: string }[]
 }
 
-const SOURCES: Record<Runner, Source> = {
+const SOURCES: Record<Listed, Source> = {
   opencode: {
     candidates: env => [env.OPENCODE_BIN, 'opencode', env.HOME && `${env.HOME}/.opencode/bin/opencode`],
     missing: 'opencode not found in $OPENCODE_BIN, on PATH, or at ~/.opencode/bin/opencode',
@@ -57,12 +59,39 @@ const SOURCES: Record<Runner, Source> = {
           : [{ id, label: label.replace(/\u200b/g, '').replace(/\s+/g, ' ').trim() }]
       }),
   },
+  codex: {
+    candidates: env => [env.CODEX_BIN, 'codex', env.HOME && `${env.HOME}/.local/bin/codex`],
+    missing: 'codex not found in $CODEX_BIN, on PATH, or at ~/.local/bin/codex',
+    args: ['debug', 'models'],
+    // One JSON object; models marked hide are not offered in Codex's own picker either.
+    parse: stdout =>
+      (JSON.parse(stdout).models as { slug: string; display_name: string; visibility: string }[])
+        .filter(model => model.visibility === 'list')
+        .map(model => ({ id: model.slug, label: model.display_name })),
+  },
+  agy: {
+    candidates: env => [env.AGY_BIN, 'agy', env.HOME && `${env.HOME}/.local/bin/agy`],
+    missing: 'agy not found in $AGY_BIN, on PATH, or at ~/.local/bin/agy',
+    args: ['models'],
+    // "id<TAB>Label" rows after a "Fetching available models..." line.
+    parse: stdout =>
+      lines(stdout).flatMap(row => {
+        const [id, label] = row.split('\t')
+        return id === undefined || label === undefined ? [] : [{ id, label }]
+      }),
+  },
 }
 
 const catalog = atom(
   { plugin: 'pstack-external-seats', key: 'catalog' } as const,
-  { opencode: { status: 'idle' }, pi: { status: 'idle' }, cursor: { status: 'idle' } },
-  { shape: 'catalog-2' },
+  {
+    opencode: { status: 'idle' },
+    pi: { status: 'idle' },
+    cursor: { status: 'idle' },
+    codex: { status: 'idle' },
+    agy: { status: 'idle' },
+  },
+  { shape: 'catalog-3' },
 )
 const draft = atom(
   { plugin: 'pstack-external-seats', key: 'draft' } as const,
@@ -102,11 +131,13 @@ async function readEnv($: EngineInterface): Promise<Env> {
     HOME: await $.env.get('HOME'),
     OPENCODE_BIN: await $.env.get('OPENCODE_BIN'),
     CURSOR_AGENT_BIN: await $.env.get('CURSOR_AGENT_BIN'),
+    CODEX_BIN: await $.env.get('CODEX_BIN'),
+    AGY_BIN: await $.env.get('AGY_BIN'),
   }
 }
 
 // The first candidate that starts is the one a seat runs, so its failure is the runner's failure.
-async function fetchEntries($: EngineInterface, runner: Runner): Promise<Fetch> {
+async function fetchEntries($: EngineInterface, runner: Listed): Promise<Fetch> {
   const { candidates, missing, args, parse } = SOURCES[runner]
   for (const binary of candidates(await readEnv($))) {
     if (!binary) continue
@@ -117,7 +148,13 @@ async function fetchEntries($: EngineInterface, runner: Runner): Promise<Fetch> 
       const exited = `${binary} exited ${run.exitCode}`
       return { status: 'error', message: reason === undefined ? exited : `${exited}: ${reason}` }
     }
-    const listed = parse(run.stdout)
+    let parsed: { id: string; label: string }[]
+    try {
+      parsed = parse(run.stdout)
+    } catch (err) {
+      return { status: 'error', message: `${binary} printed a list this pane cannot read: ${String(err)}` }
+    }
+    const listed = parsed
       .map(({ id, label }): Entry => ({ runner, id, label }))
       .filter(entry => ENTRY.test(seatOf(entry)))
     return { status: 'ok', entries: listed }
@@ -125,7 +162,7 @@ async function fetchEntries($: EngineInterface, runner: Runner): Promise<Fetch> 
   return { status: 'error', message: missing }
 }
 
-async function load($: EngineInterface, runner: Runner) {
+async function load($: EngineInterface, runner: Listed) {
   await update($, catalog, all => ({ ...all, [runner]: { status: 'loading' } }))
   const fetched = await fetchEntries($, runner)
   await update($, catalog, all => ({ ...all, [runner]: fetched }))
