@@ -557,6 +557,13 @@ class SeatRunner(unittest.TestCase):
                                             "    provider: deepseek-official\n    model: deepseek-pro\n")
         self.assertFalse(Path(patch).exists(), patch)
 
+    def test_a_dsh_seat_on_a_pi_ai_provider_adds_that_route(self):
+        self.run_seat("readonly", "dsh:opencode-go/deepseek-v4.1-flash", stdout=dsh_final("looks fine"))
+        self.assertEqual(self.recorded()["dsh_patch"], (
+            "- id: agent-default-model\n  config:\n    provider: opencode-go\n    model: deepseek-v4.1-flash\n"
+            "- insert:\n    - id: llm-pi-ai-seat\n      name: '@deepseek-ai/dsh-llm-pi-ai/provider'\n"
+            "      config:\n        provider: opencode-go\n"))
+
     def test_dsh_readonly_seat_uses_the_read_only_preset(self):
         self.run_seat("readonly", "dsh:deepseek-official/deepseek-flash", stdout=dsh_final("looks fine"))
         argv = self.recorded()["argv"]

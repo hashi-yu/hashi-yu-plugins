@@ -20,7 +20,7 @@ pstack 本体と外部の席を、1 つのリポジトリだけで使えるよ�
 
 - git が github.com の HTTPS 認証を使えること。このリポジトリは非公開です。`gh` を使うなら、`gh auth login` のあとに `gh auth setup-git` を一度実行します。
 - `python3` が `PATH` にあること。
-- 席のクライアントが入っていること。既定の席には OpenCode v2 と Cursor CLI が要ります。Cursor CLI には `cursor-agent login` でサインインします。`pi:` の席には `pi`、`codex:` には Codex、`agy:` には Antigravity CLI、`dsh:` には DeepSeek Harness が要ります。`dsh:` の席は、起動した環境に `DEEPSEEK_API_KEY` が要ります。クライアントがない席は失敗し、パネルは残りの席で続きます。
+- 席のクライアントが入っていること。既定の席には OpenCode v2 と Cursor CLI が要ります。Cursor CLI には `cursor-agent login` でサインインします。`pi:` の席には `pi`、`codex:` には Codex、`agy:` には Antigravity CLI、`dsh:` には DeepSeek Harness が要ります。`dsh:` の席は、起動した環境に API キーが要ります（`dsh:opencode-go/...` なら `OPENCODE_API_KEY`、`dsh:deepseek-official/...` なら `DEEPSEEK_API_KEY`）。クライアントがない席は失敗し、パネルは残りの席で続きます。
 
 ### 手順
 

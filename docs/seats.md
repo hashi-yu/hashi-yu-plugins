@@ -54,7 +54,7 @@ pstack 本体と外部の席をまとめて 1 つのリポジトリで使うと�
 | `cursor` | Cursor CLI (`cursor-agent`) | `cursor-agent --list-models` | `cursor:grok-4.7-high` |
 | `codex` | Codex (`codex exec`) | `codex debug models` | `codex:gpt-6.1-sol` |
 | `agy` | Antigravity CLI (`agy`) | `agy models` | `agy:gemini-4-neon-high` |
-| `dsh` | DeepSeek Harness (`dsh --profile headless`) | 一覧のコマンドはない。`provider/model` を `dsh --profile headless --dump-config` の `agent-default-model` の形で書く | `dsh:deepseek-official/deepseek-flash` |
+| `dsh` | DeepSeek Harness (`dsh --profile headless`) | 一覧のコマンドはない。`provider` は DeepSeek 公式なら `deepseek-official`、それ以外は pi-ai のプロバイダ名（`opencode-go` など） | `dsh:opencode-go/deepseek-v4.1-flash` |
 
 席ごとの読み取り専用と書き込みの守り方は次のとおりです。
 
@@ -64,7 +64,7 @@ pstack 本体と外部の席をまとめて 1 つのリポジトリで使うと�
 | `agy` | plan モード。headless では書き込みの許可を求められないので、書き込みは自動で拒否される | 確認なし（`--dangerously-skip-permissions --sandbox`） |
 | `dsh` | permission preset `read-only` | permission preset `workspace-write`、承認なし |
 
-`dsh:` の席は `DEEPSEEK_API_KEY` を起動した環境から読みます。headless のプロファイルは、web で保存したキーを読みません。
+`dsh:` の席は、API キーを起動した環境から読みます。headless のプロファイルは、web で保存したキーを読みません。`deepseek-official` は `DEEPSEEK_API_KEY` を読みます。`opencode-go` のような pi-ai のプロバイダは、そのプロバイダの変数（`opencode-go` なら `OPENCODE_API_KEY`）を読みます。
 
 Cursor のモデル ID には `provider/` の部分がありません。推論の強さは ID の名前に入っています。たとえば Grok 4.7 には `grok-4.7-low`、`grok-4.7-medium`、`grok-4.7-high`、`grok-4.7-xhigh` があり、それぞれに末尾が `-fast` の ID もあります。
 

@@ -241,11 +241,23 @@ def read_agy_events(stdout, seat):
 
 
 # DeepSeek Harness takes its model from a profile layer, not a flag, so each run gets a patch.
-# Its effort is part of the profile too, so effort is ignored here.
+# Its effort is part of the profile too, so effort is ignored here. DeepSeek's own route belongs to
+# dsh-llm-deepseek; any other provider is a pi-ai route, such as opencode-go, which the patch adds
+# as a provider row so that pi-ai finds its key in that provider's own variable (OPENCODE_API_KEY).
+DSH_NATIVE = "deepseek-official"
+
+
+def dsh_patch(provider, model):
+    patch = f"- id: agent-default-model\n  config:\n    provider: {provider}\n    model: {model}\n"
+    if provider != DSH_NATIVE:
+        patch += ("- insert:\n    - id: llm-pi-ai-seat\n      name: '@deepseek-ai/dsh-llm-pi-ai/provider'\n"
+                  f"      config:\n        provider: {provider}\n")
+    return patch
+
+
 def dsh_command(seat, scratch):
-    provider, model = seat.model.split("/", 1)
     patch = scratch / "dsh-model.yml"
-    patch.write_text(f"- id: agent-default-model\n  config:\n    provider: {provider}\n    model: {model}\n")
+    patch.write_text(dsh_patch(*seat.model.split("/", 1)))
     mode = "workspace-write" if seat.mode == "write" else "read-only"
     args = [find_binary("DSH_BIN", "dsh", ".local/bin/dsh"), "--profile", "headless", "--patch", str(patch),
             "--json", "--permission-mode", mode, "--approval-policy", "never"]
